@@ -27,6 +27,44 @@ export function searchStock(f: { q?: string; status?: string; warehouse?: string
   );
 }
 
+/** Stock table: filters and sort shared by the Stock page, its Excel export and its PDF (print) view. */
+export type StockFilter = { q: string; status: string; warehouse: string; zone: string; kind: string; exp: string; sort: string; dir: "asc" | "desc" };
+export const STOCK_SORTS: Record<string, string> = {
+  product: "p.name", ndc: "p.material_id", lot: "lt.lot", expiry: "lt.expiry IS NULL, lt.expiry", bin: "w.code, l.code", zone: "l.zone",
+  status: "s.status", qty: "s.qty", value: "s.qty * COALESCE(s.unit_cost, 0)", received: "s.received_at", grn: "r.number",
+};
+export const STOCK_EXP = { expired: "Expired", "30": "Expiring ≤ 30 days", "90": "Expiring ≤ 90 days", "180": "Expiring ≤ 180 days", "365": "Expiring ≤ 1 year" } as const;
+export function stockFilter(sp: Record<string, string | string[] | undefined>): StockFilter {
+  const one = (k: string) => { const v = sp[k]; return String((Array.isArray(v) ? v[0] : v) ?? "").slice(0, 100); };
+  const sort = one("sort");
+  return {
+    q: one("q").trim(), status: one("status"), warehouse: one("warehouse"), zone: one("zone"), kind: one("kind"),
+    exp: one("exp") in STOCK_EXP ? one("exp") : "", sort: sort in STOCK_SORTS ? sort : "product", dir: one("dir") === "desc" ? "desc" : "asc",
+  };
+}
+export function stockTable(f: StockFilter) {
+  const like = `%${f.q}%`;
+  const dir = f.dir === "desc" ? "DESC" : "ASC";
+  const order = STOCK_SORTS[f.sort].split(",").map((c) => `${c.trim()} ${c.includes("IS NULL") ? "" : dir}`).join(", ");
+  return all<StockView & { mfg_date: string | null; reserved: number }>(
+    `${BASE.replace("lt.expiry,", "lt.expiry, lt.mfg_date, (SELECT COALESCE(SUM(pk.qty), 0) FROM erp_picks pk WHERE pk.stock_id = s.id AND pk.status IN ('Reserved','Picked')) AS reserved,")}
+      WHERE (? = '' OR p.name LIKE ? OR lt.lot LIKE ? OR l.code LIKE ? OR i.gtin = ? OR p.material_id LIKE ? OR r.number LIKE ?)
+        AND (? = '' OR s.status = ?) AND (? = '' OR w.id = ?) AND (? = '' OR l.zone = ?) AND (? = '' OR l.kind = ?)
+        AND (? = '' OR (? = 'expired' AND lt.expiry <= date('now')) OR (? <> 'expired' AND lt.expiry > date('now') AND lt.expiry <= date('now', '+' || ? || ' days')))
+      ORDER BY ${order}, p.name, lt.expiry, l.code LIMIT 5000`,
+    f.q, like, like, like, f.q, like, like, f.status, f.status, f.warehouse, f.warehouse, f.zone, f.zone, f.kind, f.kind, f.exp, f.exp, f.exp, f.exp,
+  );
+}
+export const STOCK_COLUMNS = ["Product", "NDC / ID", "GTIN", "Lot", "Expiry", "Days left", "Warehouse", "Bin", "Zone", "Status", "Qty", "UoM", "Unit cost", "Value", "Currency", "Received", "GRN", "Ready to ship"];
+export function stockRows(rows: ReturnType<typeof stockTable>) {
+  const today = Date.parse(new Date().toISOString().slice(0, 10));
+  return rows.map((r) => [
+    r.product_name, r.material_id, r.gtin, r.lot, r.expiry, r.expiry ? Math.round((Date.parse(r.expiry) - today) / 864e5) : null,
+    r.warehouse_code, r.location_code, r.zone, r.status, r.qty, r.uom, r.unit_cost, r.unit_cost != null ? Math.round(r.qty * r.unit_cost * 100) / 100 : null,
+    r.currency, r.received_at.slice(0, 10), r.receipt_number, r.reserved || null,
+  ]);
+}
+
 export const getStockView = (id: string) => get<StockView>(`${BASE} WHERE s.id = ?`, id) ?? null;
 
 export type MovementView = {

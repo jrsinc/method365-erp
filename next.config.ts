@@ -5,6 +5,9 @@ const nextConfig: NextConfig = {
   // then swaps the folders only if the build succeeded (same as the CRM).
   distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
+  // Dev only: extra host names that may reach "next dev", e.g. an ngrok tunnel for phone testing
+  // (ALLOWED_DEV_ORIGINS="*.ngrok-free.app,*.ngrok-free.dev"). Empty by default.
+  allowedDevOrigins: (process.env.ALLOWED_DEV_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   // Barcode rendering runs on the server only.
   serverExternalPackages: ["bwip-js"],
   // Uploads (CoA, photos, signed forms) go through Server Actions: allow up to 15 MB per file (plus form overhead).

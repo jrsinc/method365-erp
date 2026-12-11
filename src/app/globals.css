@@ -58,3 +58,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
 @page label { size: 100mm 60mm; margin: 3mm; @bottom-left { content: none; } @bottom-right { content: none; } }
 .label-page { page: label; }
 @media screen { .print-root { background: #f0f0f0; min-height: 100vh; } .print-root .sheet { background: #fff; padding: 10mm; margin: 12px auto; box-shadow: 0 1px 6px rgba(0,0,0,.2); } }
+@page landscape { size: A4 landscape; margin: 10mm 8mm 14mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt Arial, sans-serif; } }
+.landscape-page { page: landscape; }
+@media screen { .print-root .sheet.landscape-page { max-width: 297mm; } }

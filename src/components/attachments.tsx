@@ -3,8 +3,8 @@ import { listFiles } from "@/lib/files";
 import { uploadFile } from "@/lib/actions/files";
 
 /** Files attached to a record, with an upload form (camera on phones). */
-export async function Attachments({ entity, entityId, canUpload, kinds }: { entity: string; entityId: string; canUpload: boolean; kinds: string[] }) {
-  const files = listFiles(entity, entityId);
+export async function Attachments({ entity, entityId, canUpload, kinds, exclude }: { entity: string; entityId: string; canUpload: boolean; kinds: string[]; exclude?: (kind: string) => boolean }) {
+  const files = listFiles(entity, entityId).filter((f) => !exclude?.(f.kind));
   const back = ((await headers()).get("x-erp-path") ?? "/").split("?")[0];
   return (
     <div className="space-y-3">
@@ -25,7 +25,7 @@ export async function Attachments({ entity, entityId, canUpload, kinds }: { enti
           <input type="hidden" name="entity_id" value={entityId} />
           <input type="hidden" name="back" value={back} />
           <select name="kind" className="min-h-12 rounded-xl border border-line bg-surface px-3">{kinds.map((k) => <option key={k}>{k}</option>)}</select>
-          <input type="file" name="file" required accept="application/pdf,image/*,.csv,.txt,.xml,.xls,.xlsx" className="min-h-12 max-w-full rounded-xl border border-line bg-surface p-2" />
+          <input type="file" name="file" required multiple accept="application/pdf,image/*,.csv,.txt,.xml,.xls,.xlsx" className="min-h-12 max-w-full rounded-xl border border-line bg-surface p-2" />
           <button className="inline-flex min-h-12 items-center rounded-xl border border-line px-4 font-semibold hover:bg-surface-2">Upload</button>
         </form>
       )}

@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePerm, can } from "@/lib/auth/dal";
-import { get } from "@/lib/db";
+import { all, get } from "@/lib/db";
+import { headers } from "next/headers";
+import { listFiles } from "@/lib/files";
+import { PhotoSlots, type Slot } from "@/components/photo-slots";
 import { getPo, getPoLines } from "@/lib/crm";
 import { getReceipt, getReceiptLines, getSignatures } from "@/lib/inventory/receipts";
 import { suggestLocations, itemZone } from "@/lib/inventory/stock";
@@ -9,12 +12,15 @@ import { CARRIERS, STOCK_TYPES, VEHICLE_OK, YES_NO_NA } from "@/lib/inventory/co
 import { getErpSettings } from "@/lib/erp-settings";
 import { ndcDigits } from "@/lib/gs1";
 import { MEANINGS } from "@/lib/esign";
-import { addReceiptLine, deleteDraftReceipt, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
+import { addReceiptLine, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
 import { Card, ESign, Empty, Field, Flash, PageHeader, Select, StatusBadge, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input, type SP } from "@/components/ui";
 import { Attachments } from "@/components/attachments";
 import { AddLine, type LineOption } from "./add-line";
 
 export const metadata = { title: "Receipt" };
+
+const SIDES = ["Top", "Bottom", "Front", "Back", "Left", "Right"];
+const DOC_KINDS = ["Delivery note / packing list", "Invoice", "CoA", "DSCSA TI/TS (T3)", "Logger data", "Other document", "Other photo"];
 
 function YesNo({ name, value, label }: { name: string; value: number | null; label: string }) {
   return (
@@ -42,6 +48,25 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const canQa = can(user, "erp.qa") && r.status === "Awaiting QA";
   const po = getPo(r.po_id);
   const settings = getErpSettings();
+  const boxChecked = !!r.box_checked_at;
+  const back = ((await headers()).get("x-erp-path") ?? `/receive/${id}`).split("?")[0];
+  const files = listFiles("erp_receipts", id);
+  const slot = (kind: string, label: string): Slot => {
+    const f = files.filter((x) => x.kind === kind);
+    return { kind, label, fileId: f.at(-1)?.id ?? null, count: f.length };
+  };
+  const sideSlots = SIDES.map((sd) => slot(`Box side: ${sd}`, sd));
+  const sidesDone = sideSlots.filter((x) => x.fileId).length;
+  const extraSlots = [slot("Box photo: label / seal", "Shipping label / seal"), slot("Box photo: logger", "Data logger"), slot("Box photo: inside / packing", "Inside / packing"), slot("Box photo: damage", "Damage (if any)")];
+  const canFiles = (draft && canReceive) || can(user, "erp.qa");
+
+  // EPCIS (DSCSA): serials the supplier says it shipped vs. serials scanned.
+  const epcis = all<{ gtin: string; serial: string; lot: string | null; expiry: string | null; parent: string | null }>("SELECT gtin, serial, lot, expiry, parent FROM erp_epcis_items WHERE receipt_id = ? ORDER BY parent, gtin, serial", id);
+  const scanned = new Set(lines.flatMap((l) => (l.serials ? (JSON.parse(l.serials) as string[]).map((sn) => `${l.gtin}|${sn}`) : [])));
+  const epcisKeys = new Set(epcis.map((e) => `${e.gtin}|${e.serial}`));
+  const matched = epcis.filter((e) => scanned.has(`${e.gtin}|${e.serial}`));
+  const notScanned = epcis.filter((e) => !scanned.has(`${e.gtin}|${e.serial}`));
+  const notInEpcis = epcis.length ? [...scanned].filter((k) => !epcisKeys.has(k)) : [];
 
   let options: LineOption[] = [];
   if (draft && r.po_id) {
@@ -71,15 +96,95 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
       />
       <Flash sp={sp} />
 
+      <Card title={draft ? "1. Shipment box: check it before opening" : "Shipment box and documents"}>
+        <form action={saveReceiptHeader} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <input type="hidden" name="id" value={id} />
+          {sp.code && <input type="hidden" name="code" value={String(sp.code)} />}
+          <fieldset disabled={!draft || !canReceive} className="contents">
+            <Field label="Carrier"><Select name="carrier" options={CARRIERS} value={r.carrier} placeholder="Choose…" /></Field>
+            <Field label="AWB / tracking #"><input name="awb" defaultValue={r.awb ?? ""} className={input} /></Field>
+            <Field label="Number of boxes"><input name="box_count" type="number" min={1} inputMode="numeric" defaultValue={r.box_count ?? ""} className={input} /></Field>
+            <Field label="Shipper name / details"><input name="shipper" defaultValue={r.shipper ?? ""} className={input} /></Field>
+            <Field label="Security seal number"><input name="seal_no" defaultValue={r.seal_no ?? ""} className={input} /></Field>
+            <Field label="Delivery vehicle acceptable"><Select name="vehicle_ok" options={VEHICLE_OK} value={r.vehicle_ok} placeholder="Choose…" /></Field>
+            <Field label="Data logger / TempTale in the box"><Select name="logger" options={YES_NO_NA} value={r.logger} placeholder="Choose…" /></Field>
+            <Field label="Data logger number" hint="Serial / ID printed on the logger (if there is one)."><input name="logger_no" defaultValue={r.logger_no ?? ""} className={input} autoComplete="off" /></Field>
+            <Field label="Logger result" hint="e.g. “Stopped, no alarm”. Photo and logger file below."><input name="logger_result" defaultValue={r.logger_result ?? ""} className={input} /></Field>
+            <YesNo name="address_ok" value={r.address_ok} label="Delivery address correct" />
+            <YesNo name="damage" value={r.damage} label="Box damaged, wet or opened" />
+            <YesNo name="po_on_dn" value={r.po_on_dn} label="PO # on delivery note" />
+            <YesNo name="asl_ok" value={r.asl_ok} label="Supplier on approved list" />
+            <YesNo name="t3_attached" value={r.t3_attached} label="DSCSA data received (TI / TS / T3)" />
+            <YesNo name="epcis_received" value={r.epcis_received} label="EPCIS file received" />
+            <YesNo name="coa_attached" value={r.coa_attached} label="CoA received" />
+            <Field label="If not acceptable: details / deviation no."><input name="vehicle_note" defaultValue={r.vehicle_note ?? ""} className={input} /></Field>
+            <Field label="Box condition notes" className="sm:col-span-2"><input name="box_note" defaultValue={r.box_note ?? ""} className={input} /></Field>
+            <Field label="Stock type"><Select name="stock_type" options={STOCK_TYPES} value={r.stock_type} /></Field>
+            <Field label="Kit range"><input name="kit_range" defaultValue={r.kit_range ?? ""} className={input} /></Field>
+            <Field label="Sequence range"><input name="seq_range" defaultValue={r.seq_range ?? ""} className={input} /></Field>
+            <Field label="Remarks" className="sm:col-span-2 lg:col-span-3"><textarea name="remarks" defaultValue={r.remarks ?? ""} rows={2} className={`${input} py-2`} /></Field>
+            {draft && canReceive && (
+              <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-3">
+                {!boxChecked && <button name="intent" value="box" className={btnPrimary}>Box checked: open it →</button>}
+                <button name="intent" value="save" className={btnSecondary}>Save</button>
+              </div>
+            )}
+          </fieldset>
+        </form>
+        {boxChecked && <p className="mt-3 text-sm text-good">✓ Box checked {r.box_checked_at} UTC.</p>}
+
+        <h3 className="mt-6 mb-2 font-semibold">Six-side photos of the box <span className="font-normal text-ink-3">({sidesDone} of 6)</span></h3>
+        <PhotoSlots entity="erp_receipts" entityId={id} back={back} slots={sideSlots} canUpload={canFiles} />
+        <h3 className="mt-6 mb-2 font-semibold">Other photos</h3>
+        <PhotoSlots entity="erp_receipts" entityId={id} back={back} slots={extraSlots} canUpload={canFiles} />
+        <h3 className="mt-6 mb-2 font-semibold">Documents received with the shipment</h3>
+        <p className="mb-2 text-sm text-ink-3">Delivery note, invoice, CoA, DSCSA statement, logger file… You can choose several files at once.</p>
+        <Attachments entity="erp_receipts" entityId={id} canUpload={canFiles} kinds={DOC_KINDS} exclude={(k) => k.startsWith("Box ")} />
+      </Card>
+
+      <Card title={draft ? "2. EPCIS (DSCSA serial data)" : "EPCIS (DSCSA serial data)"}>
+        {epcis.length === 0 ? (
+          <p className="text-ink-2">No EPCIS file loaded. If the supplier sent one (or your track-and-trace system has it), load it here: each scanned serial is then checked against it.</p>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-lg"><b>{epcis.length}</b> serial(s) in the file · <b className="text-good">{matched.length}</b> scanned and matched · <b className={notScanned.length ? "text-warn" : ""}>{notScanned.length}</b> not scanned yet{notInEpcis.length ? <> · <b className="text-danger">{notInEpcis.length}</b> scanned but not in the file</> : null}</p>
+            <details>
+              <summary className="cursor-pointer font-medium text-accent">Show serials</summary>
+              <div className="overflow-x-auto">
+                <table className="mt-2 w-full text-sm">
+                  <thead className="text-left text-ink-3"><tr><th className="p-2">GTIN</th><th className="p-2">Serial</th><th className="p-2">Lot</th><th className="p-2">Expiry</th><th className="p-2">Case (SSCC)</th><th className="p-2">Scanned</th></tr></thead>
+                  <tbody>
+                    {epcis.map((e) => (
+                      <tr key={`${e.gtin}|${e.serial}`} className="border-t border-line font-mono">
+                        <td className="p-2">{e.gtin}</td><td className="p-2">{e.serial}</td><td className="p-2">{e.lot ?? "—"}</td><td className="p-2">{fmtDate(e.expiry)}</td><td className="p-2">{e.parent ?? "—"}</td>
+                        <td className="p-2 font-sans">{scanned.has(`${e.gtin}|${e.serial}`) ? <span className="text-good">✓</span> : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        )}
+        {draft && canReceive && (
+          <form action={importEpcis} className="mt-3 flex flex-wrap items-end gap-2">
+            <input type="hidden" name="id" value={id} />
+            <input type="file" name="file" required accept=".xml,.json,application/xml,text/xml,application/json" className="min-h-12 max-w-full rounded-xl border border-line bg-surface p-2" />
+            <button className={btnSecondary}>Load EPCIS file</button>
+          </form>
+        )}
+      </Card>
+
       {draft && canReceive && (
-        <>
-          <Card title="1. Scan and add products">
-            {options.length === 0 ? <Empty>This PO has no product lines.</Empty> : <AddLine receiptId={id} lines={options} action={addReceiptLine} />}
-          </Card>
-        </>
+        <Card title="3. Open the box: scan each product">
+          {!boxChecked ? <Empty>Check the box first (step 1): carrier, logger, condition, DSCSA. Then open it and scan the packs one by one.</Empty>
+            : options.length === 0 ? <Empty>This PO has no product lines.</Empty>
+            : <AddLine key={lines.length} receiptId={id} lines={options} action={addReceiptLine} initialCode={sp.code ? String(sp.code) : undefined}
+                epcis={Object.fromEntries(epcis.map((e) => [`${e.gtin}|${e.serial}`, e.lot ?? ""]))} />}
+        </Card>
       )}
 
-      <Card title={draft ? "2. Lines on this receipt" : "Lines"} pad={false}>
+      <Card title={draft ? "4. Lines on this receipt" : "Lines"} pad={false}>
         {lines.length === 0 ? <div className="p-4"><Empty>Nothing added yet.</Empty></div> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -110,42 +215,11 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
         )}
       </Card>
 
-      <Card title={draft ? "3. Receipt details (Goods Receipt Report)" : "Receipt details"}>
-        <form action={saveReceiptHeader} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <input type="hidden" name="id" value={id} />
-          <fieldset disabled={!draft || !canReceive} className="contents">
-            <Field label="Carrier"><Select name="carrier" options={CARRIERS} value={r.carrier} placeholder="Choose…" /></Field>
-            <Field label="AWB / waybill #"><input name="awb" defaultValue={r.awb ?? ""} className={input} /></Field>
-            <Field label="Shipper name / details"><input name="shipper" defaultValue={r.shipper ?? ""} className={input} /></Field>
-            <Field label="Security seal number"><input name="seal_no" defaultValue={r.seal_no ?? ""} className={input} /></Field>
-            <Field label="Stock type"><Select name="stock_type" options={STOCK_TYPES} value={r.stock_type} /></Field>
-            <Field label="Data logger / TempTale"><Select name="logger" options={YES_NO_NA} value={r.logger} placeholder="Choose…" /></Field>
-            <Field label="Logger result" hint="e.g. “Stopped, no excursion”. Upload the logger file below."><input name="logger_result" defaultValue={r.logger_result ?? ""} className={input} /></Field>
-            <Field label="Delivery vehicle acceptable"><Select name="vehicle_ok" options={VEHICLE_OK} value={r.vehicle_ok} placeholder="Choose…" /></Field>
-            <Field label="If not: details / deviation no."><input name="vehicle_note" defaultValue={r.vehicle_note ?? ""} className={input} /></Field>
-            <YesNo name="address_ok" value={r.address_ok} label="Delivery address correct" />
-            <YesNo name="asl_ok" value={r.asl_ok} label="Supplier on approved list" />
-            <YesNo name="po_on_dn" value={r.po_on_dn} label="PO # on delivery note" />
-            <YesNo name="coa_attached" value={r.coa_attached} label="CoA received" />
-            <YesNo name="t3_attached" value={r.t3_attached} label="T3 / EPCIS received (US)" />
-            <YesNo name="damage" value={r.damage} label="Damage or spillage" />
-            <Field label="Kit range"><input name="kit_range" defaultValue={r.kit_range ?? ""} className={input} /></Field>
-            <Field label="Sequence range"><input name="seq_range" defaultValue={r.seq_range ?? ""} className={input} /></Field>
-            <Field label="Remarks" className="sm:col-span-2 lg:col-span-3"><textarea name="remarks" defaultValue={r.remarks ?? ""} rows={2} className={`${input} py-2`} /></Field>
-            {draft && canReceive && <div><button className={btnSecondary}>Save details</button></div>}
-          </fieldset>
-        </form>
-      </Card>
-
-      <Card title="Documents and photos">
-        <Attachments entity="erp_receipts" entityId={id} canUpload={canReceive || can(user, "erp.qa")} kinds={["CoA", "Photo", "Logger data", "T3 / EPCIS", "Delivery note", "Signed GRN", "Other"]} />
-      </Card>
-
       {draft && canReceive && (
-        <Card title="4. Post the receipt">
+        <Card title="5. Post the receipt">
           <form action={postReceipt} className="space-y-3">
             <input type="hidden" name="id" value={id} />
-            <p className="text-ink-2">Posting puts the goods into Quarantine, gives the GRN number and updates the PO in the CRM. Save the details first.</p>
+            <p className="text-ink-2">Posting puts the goods into Quarantine, gives the GRN number and updates the PO in the CRM.</p>
             <ESign meaning={MEANINGS.received} name={user.name} />
             <button className={btnPrimary} disabled={!lines.length}>Sign and post receipt</button>
           </form>

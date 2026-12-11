@@ -7,7 +7,7 @@
 export const EXPECTED_CRM_SCHEMA_VERSION = 1;
 
 /** The ERP's own tables (all named erp_*). Raise when an ERP migration is added in db.ts. */
-export const ERP_SCHEMA_VERSION = 4;
+export const ERP_SCHEMA_VERSION = 5;
 
 export class SchemaMismatchError extends Error {
   constructor(public found: number) {

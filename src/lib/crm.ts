@@ -84,3 +84,44 @@ export function openPos() {
 }
 
 export const userName = (id: string | null) => (id ? get<{ name: string }>("SELECT name FROM users WHERE id = ?", id)?.name ?? null : null);
+
+/** Open POs whose number, supplier, vendor ref or a line's product / NDC contains q. */
+export function searchOpenPos(q: string) {
+  const like = `%${q.trim()}%`;
+  const ids = new Set(all<{ id: string }>(
+    `SELECT DISTINCT po.id FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id
+       LEFT JOIN purchase_order_items i ON i.purchase_order_id = po.id LEFT JOIN products p ON p.id = i.product_id
+      WHERE po.number LIKE ? OR s.name LIKE ? OR po.supplier_ref LIKE ? OR i.description LIKE ? OR p.name LIKE ? OR i.material_id LIKE ? OR p.material_id LIKE ?`,
+    like, like, like, like, like, like, like,
+  ).map((r) => r.id));
+  return openPos().filter((po) => ids.has(po.id));
+}
+
+/** Products a scanned code points at: by GTIN (ERP item), by the NDC inside a US GTIN, or by a plain NDC / material id. */
+export function productsForCode(gtin: string | null, plain: string | null) {
+  const ndc = gtin && gtin.startsWith("003") ? gtin.slice(3, 13) : plain ? plain.replace(/\D/g, "") : "";
+  return all<{ id: string; name: string; material_id: string | null }>(
+    `SELECT p.id, p.name, p.material_id FROM products p LEFT JOIN erp_items i ON i.product_id = p.id
+      WHERE (? <> '' AND i.gtin = ?)
+         OR (? <> '' AND p.material_id_type = 'NDC' AND REPLACE(REPLACE(p.material_id, '-', ''), ' ', '') = ?)
+         OR (? <> '' AND p.material_id = ?)`,
+    gtin ?? "", gtin ?? "", ndc, ndc, plain ?? "", plain ?? "",
+  );
+}
+
+/** Open PO lines for these products that still have quantity to receive. */
+export function openPoLinesFor(productIds: string[]) {
+  if (!productIds.length) return [];
+  return all<{ po_id: string; number: string; status: string; expected_date: string | null; supplier_ref: string | null; supplier_name: string | null; supplier_status: string | null;
+               product_id: string; product_name: string | null; quantity: number; received: number; lot_number: string | null }>(
+    `SELECT po.id AS po_id, po.number, po.status, po.expected_date, po.supplier_ref, s.name AS supplier_name, s.status AS supplier_status,
+            i.product_id, p.name AS product_name, i.quantity, i.lot_number,
+            COALESCE((SELECT SUM(rl.qty) FROM erp_receipt_lines rl JOIN erp_receipts r ON r.id = rl.receipt_id WHERE rl.po_item_id = i.id AND r.status <> 'Draft'), 0) AS received
+       FROM purchase_order_items i JOIN purchase_orders po ON po.id = i.purchase_order_id
+       LEFT JOIN suppliers s ON s.id = po.supplier_id LEFT JOIN products p ON p.id = i.product_id
+      WHERE po.deactivated_at IS NULL AND po.status IN (${PO_OPEN.map(() => "?").join(",")})
+        AND i.product_id IN (${productIds.map(() => "?").join(",")})
+      ORDER BY po.expected_date IS NULL, po.expected_date, po.number`,
+    ...PO_OPEN, ...productIds,
+  ).filter((l) => l.quantity - l.received > 0);
+}

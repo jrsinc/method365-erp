@@ -1,28 +1,47 @@
 // Safe to import from server and client code.
 
 /** Stock statuses (design rule R2: stock is born in Quarantine; only Released stock can be picked). */
-export const STOCK_STATUSES = ["Quarantine", "Released", "Hold", "Rejected", "Damaged", "Expired"] as const;
+export const STOCK_STATUSES = ["Quarantine", "Released", "Hold", "Rejected", "Damaged", "Expired", "Returned"] as const;
 export type StockStatus = (typeof STOCK_STATUSES)[number];
 
 /**
- * Bin kinds and their colour (OPS-004 5.9.8): Quarantine = Yellow, Active (released) = Blue, Expired = Red.
- * Rejected and damaged material also goes in Quarantine (yellow) bins (5.9.8.1.5).
+ * Bin kinds and their colour (company rule, Dec 2026):
+ *   Blue   = store / ready to ship (Released stock);
+ *   Yellow = quarantine (Quarantine and Hold);
+ *   Red    = rejected, damaged, expired and returns.
+ * (OPS-004 5.9.8.1.5 still says rejected goes in yellow: the SOP needs updating to match.)
+ * The key "Expired" is kept for the red kind so existing bins keep working.
  */
 export const LOCATION_KINDS = {
-  Quarantine: { colour: "Yellow", css: "bg-yellow-300 text-yellow-950", holds: ["Quarantine", "Hold", "Rejected", "Damaged"] },
-  Released: { colour: "Blue", css: "bg-blue-600 text-white", holds: ["Released"] },
-  Expired: { colour: "Red", css: "bg-red-600 text-white", holds: ["Expired"] },
-} as const satisfies Record<string, { colour: string; css: string; holds: readonly StockStatus[] }>;
+  Released: { colour: "Blue", label: "Store / ready to ship", code: "", css: "bg-blue-600 text-white", holds: ["Released"] },
+  Quarantine: { colour: "Yellow", label: "Quarantine", code: "QRN", css: "bg-yellow-300 text-yellow-950", holds: ["Quarantine", "Hold"] },
+  Expired: { colour: "Red", label: "Rejected / expired / returns", code: "REJ", css: "bg-red-600 text-white", holds: ["Rejected", "Damaged", "Expired", "Returned"] },
+} as const satisfies Record<string, { colour: string; label: string; code: string; css: string; holds: readonly StockStatus[] }>;
 export type LocationKind = keyof typeof LOCATION_KINDS;
 export const LOCATION_KIND_NAMES = Object.keys(LOCATION_KINDS) as LocationKind[];
 
-export const STATUS_CSS: Record<StockStatus, string> = {
-  Quarantine: "bg-yellow-100 text-yellow-900 ring-yellow-300",
+/** Status colours follow the bin colours: blue = store / ready to ship, yellow = quarantine, red = rejected / expired / returns. */
+export const STATUS_CSS: Record<string, string> = {
   Released: "bg-blue-100 text-blue-900 ring-blue-300",
-  Hold: "bg-orange-100 text-orange-900 ring-orange-300",
+  "Ready to ship": "bg-blue-600 text-white ring-blue-700",
+  Quarantine: "bg-yellow-100 text-yellow-900 ring-yellow-400",
+  Hold: "bg-yellow-200 text-yellow-950 ring-yellow-500",
   Rejected: "bg-red-100 text-red-900 ring-red-300",
   Damaged: "bg-red-100 text-red-900 ring-red-300",
   Expired: "bg-red-200 text-red-950 ring-red-400",
+  Returned: "bg-red-100 text-red-900 ring-red-300",
+};
+/** What staff see for a status (Released stock is "in store"). */
+export const STATUS_LABEL: Record<string, string> = { Released: "Released · store" };
+
+/** Short zone codes for bin names: BIN-AMB-001, BIN-COLD-QRN-001, BIN-AMB-REJ-001. */
+export const ZONE_CODES: Record<string, string> = {
+  "Room temperature (15–25 °C)": "AMB", "Controlled room temperature (20–25 °C)": "CRT", "Cool (8–15 °C)": "COOL",
+  "Refrigerated (2–8 °C)": "COLD", "Frozen (-25 to -15 °C)": "FRZ", "Deep frozen (below -60 °C)": "ULT",
+};
+export const binPrefix = (zone: string, kind: string) => {
+  const k = LOCATION_KINDS[kind as keyof typeof LOCATION_KINDS]?.code;
+  return `BIN-${ZONE_CODES[zone] ?? "GEN"}-${k ? `${k}-` : ""}`;
 };
 
 /** Temperature zones of storage locations. Items must be stored in their own zone (rule R8). */

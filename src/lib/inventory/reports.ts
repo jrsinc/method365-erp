@@ -23,12 +23,12 @@ export function runReport(key: ReportKey, p: { days?: number; from?: string; to?
                 SUM(CASE WHEN s.status = 'Released' THEN s.qty ELSE 0 END) released,
                 SUM(CASE WHEN s.status = 'Quarantine' THEN s.qty ELSE 0 END) quarantine,
                 SUM(CASE WHEN s.status = 'Hold' THEN s.qty ELSE 0 END) hold,
-                SUM(CASE WHEN s.status IN ('Rejected','Damaged','Expired') THEN s.qty ELSE 0 END) rejected,
+                SUM(CASE WHEN s.status IN ('Rejected','Damaged','Expired','Returned') THEN s.qty ELSE 0 END) rejected,
                 SUM(s.qty) total
            FROM erp_stock s JOIN products p ON p.id = s.product_id GROUP BY s.product_id ORDER BY p.name`);
       return {
         title: REPORTS.onhand, hint: "All warehouses. Only Released stock can be shipped.",
-        columns: ["Product", "NDC / MA #", "Released", "Quarantine", "Hold", "Rejected / damaged / expired", "Total"],
+        columns: ["Product", "NDC / MA #", "Released", "Quarantine", "Hold", "Rejected / damaged / expired / returned", "Total"],
         rows: rows.map((r) => [r.name, r.material, r.released, r.quarantine, r.hold, r.rejected, r.total]),
       };
     }
@@ -61,7 +61,7 @@ export function runReport(key: ReportKey, p: { days?: number; from?: string; to?
       // Each stock row is a cost layer from one receipt, so the value is the FIFO value.
       const rows = all<{ name: string; currency: string | null; qty: number; value: number | null; no_cost: number; oldest: string }>(
         `SELECT p.name, s.currency, SUM(s.qty) qty, SUM(s.qty * s.unit_cost) value, SUM(CASE WHEN s.unit_cost IS NULL THEN s.qty ELSE 0 END) no_cost, MIN(s.received_at) oldest
-           FROM erp_stock s JOIN products p ON p.id = s.product_id WHERE s.status NOT IN ('Rejected','Damaged','Expired')
+           FROM erp_stock s JOIN products p ON p.id = s.product_id WHERE s.status NOT IN ('Rejected','Damaged','Expired','Returned')
           GROUP BY s.product_id, s.currency ORDER BY p.name`);
       const byCur = new Map<string, number>();
       for (const r of rows) byCur.set(r.currency ?? "—", (byCur.get(r.currency ?? "—") ?? 0) + (r.value ?? 0));

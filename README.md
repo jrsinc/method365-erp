@@ -48,4 +48,8 @@ Step-by-step local testing with test data and test barcodes: [docs/LOCAL-TESTING
 - Step 3 (outbound): ship against CRM sales orders. QA-qualified customers only, FEFO reservations, scan-picking with
   lot checks, QA second check by a different person, packing, hand-over (stock issued, CRM SO status updated),
   FRM/OPS/019 Distribution Checklist and FRM/OPS/015 Certificate of Pedigree printing.
+- Receiving v2: scan a pack to find its POs, box check first (logger number, DSCSA, EPCIS, six-side photos,
+  documents), EPCIS file import with serial matching, packs scanned one by one. Ship: bin label scan before
+  picking. Stock: sortable, filterable table with Excel / CSV / PDF export; status and bin colours (blue store,
+  yellow quarantine, red rejected / expired / returns); bins named BIN-AMB-001, BIN-COLD-QRN-001.
 - Next: temperature monitoring and excursions (FRM/OPS/017), cycle counts, returns, recalls.

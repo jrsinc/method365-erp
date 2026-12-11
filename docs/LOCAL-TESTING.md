@@ -59,20 +59,24 @@ It also writes `test-barcodes.html` next to the test database. Open it to scan f
 
 | Step | Where | What should happen |
 |---|---|---|
-| Receive | Receive → PO-0000x → **Receive** | A draft receipt opens. The blocked supplier's PO can't be received. |
-| Scan | Scan box (a USB/Bluetooth scanner types + Enter), or **Camera** | Product, lot, expiry, quantity and a fitting yellow bin are filled in. Typing the bracketed text from `test-barcodes.html`, e.g. `(01)…(17)…(10)…`, works too. |
+| Find the PO | Receive → scan a pack from the outside of the box, or search (PO #, supplier, vendor ref, product, NDC) | Every open PO with that product is listed; choose one. The blocked supplier's PO can't be received. |
+| 1. Box | Carrier, AWB, boxes, seal, logger (+ logger number), vehicle, address, damage, DSCSA data, EPCIS file → **Box checked: open it** | Can't open the box (scan products) until these are filled in. Six-side photos, other photos (label, logger, inside, damage) and all documents (several files at once) on the same card. |
+| 2. EPCIS | **Load EPCIS file** (XML or JSON from the supplier or your track-and-trace system) | Serials, lot, expiry and case are read; the card shows matched / not yet scanned. |
+| 3. Scan packs | Scan each pack one by one (a USB/Bluetooth scanner types + Enter), or **Camera** | Each scan of the same lot counts one more pack (or adds its serial). A serial not in the EPCIS file, a different lot than EPCIS says, or the same pack twice is refused. Typing the bracketed text from the test barcode sheets, e.g. `(01)…(17)…(10)…(21)…`, works too. |
 | Short expiry | Scan the "short expiry" vaccine | Refused: below the 90-day minimum shelf life. |
 | Over-receipt | Enter more than ordered | Refused. |
-| Details + post | Fill carrier, logger, vehicle, checks → **Save details** → password → **Sign and post** | GRN number, goods in Quarantine, PO in the CRM becomes Partially received / Received. Wrong password is refused and logged. |
+| Post | Password → **Sign and post** | GRN number, goods in Quarantine, PO in the CRM becomes Partially received / Received. Wrong password is refused and logged. |
 | Print | **Print Goods Receipt Report** | FRM/OPS/007 v2.0 layout, one sheet per product, QR code, page numbers. |
 | QA | Sign in as the **other** user → Quality → receipt → Release/Reject per line | The receiver can't approve their own receipt. A red/blue bin that doesn't fit the decision is refused. |
-| Stock | Stock → tap a row | Move to another bin, hold/release (QA), adjust, print the WH/LBL/001-02 bin label. |
+| Stock table | Stock | Filter by text, status, warehouse, zone, bin type, expiry; click a column to sort; **Excel**, **CSV**, **PDF** (print → Save as PDF) use the same filters. Colours: blue = store / ready to ship, yellow = quarantine / hold, red = rejected / damaged / expired / returned. |
+| Stock row | Stock → tap a row | Move to another bin, hold/release (QA), adjust, print the WH/LBL/001-02 bin label. |
 | Adjustment | Adjust below the limit (Settings, default 500) | Posted at once. Above the limit, or no cost known → waits in Quality for a different person with Approve adjustments. |
-| Files | Receipt → Documents and photos | Upload a CoA / photo (PDF, images, CSV, Excel, ≤ 15 MB). Stored in `data/files` (never committed). |
+| Files | Receipt → card 1 | Photos and documents (PDF, images, CSV, XML, Excel, ≤ 15 MB each). Stored in `data/files` (never committed). |
 | Reports | Reports | On hand, low stock, expiring 30/60/90, FIFO value, movements; **Download CSV**. |
 | Qualify customer | Ship → Customer qualification (QA) | Until QA sets the customer to Qualified, **Pick** is refused (GDP). |
 | Pick | Ship → SO → **Pick** | Released, in-date stock is reserved earliest-expiry first; shortages are listed. Reserved stock can't be moved or adjusted. |
-| Scan-pick | Shipment → scan each pack | A wrong product or wrong lot is refused and logged. "Barcode won't scan?" lets you type the lot instead. |
+| Scan-pick | Shipment → scan the **bin label**, then each pack from that bin | A pack from another bin, a wrong product or a wrong lot is refused and logged. |
+| Scan-pick (lots) | Shipment → scan each pack | A wrong product or wrong lot is refused and logged. "Barcode won't scan?" lets you type the lot instead. |
 | Section 1–2 | Fill order processing, answer the picking questions, sign | A "No" answer blocks the step. |
 | QA check | Sign in as the **other** user → Quality → shipment | The picker can't inspect. QA scans every pack again and confirms the total; Fail sends it back to picking. |
 | Pack and ship | Section 4 (carrier, waybill, TRD) → **Sign: shipped** | Stock leaves the warehouse; the CRM SO becomes Partially shipped / Shipped. |
@@ -80,8 +84,12 @@ It also writes `test-barcodes.html` next to the test database. Open it to scan f
 
 To try shipping you need Released stock first: receive the test PO and have QA release it.
 
-Camera scanning needs `localhost` or https. On a phone on your Wi-Fi, use a USB/Bluetooth scanner or test on the
-server (https) instead.
+Camera scanning needs `localhost` or https. On a phone on your Wi-Fi, use a USB/Bluetooth scanner, test on the
+server (https), or open the ERP through a tunnel such as ngrok: set `ALLOWED_DEV_ORIGINS=*.ngrok-free.dev` and
+`ERP_PUBLIC_URL` to the tunnel address in `.env.local`, and point the CRM's `ERP_PUBLIC_URL` at it too.
+
+Bins: Settings → Bins adds bins named BIN-zone-type-number (BIN-AMB-001 store, BIN-COLD-QRN-001 quarantine,
+BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another prefix.
 
 ## 4. Start again from clean
 

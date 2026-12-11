@@ -152,7 +152,12 @@ export default async function ShipmentPage({ params, searchParams }: { params: P
             </table>
           </div>
         )}
-        {s.status === "Picking" && canShip && <div className="p-4"><PickScan id={id} action={scanPick} /></div>}
+        {s.status === "Picking" && canShip && (
+          <div className="p-4"><PickScan id={id} action={scanPick} bins={[...new Set(picks.filter((p) => p.status === "Reserved").map((p) => p.location_code))].map((code) => {
+            const here = picks.filter((p) => p.status === "Reserved" && p.location_code === code);
+            return { code, todo: here.map((p) => `${p.product_name} lot ${p.lot ?? "—"}: ${p.scanned_qty} of ${p.qty} scanned`).join("; ") };
+          })} /></div>
+        )}
       </Card>
 
       {s.status === "Picking" && canShip && (

@@ -180,7 +180,16 @@ export async function scanPick(fd: FormData) {
     expiry = g.expiry ?? null;
     if (!gtin && !lot) lot = g.plain ?? code;
   } else lot = text(fd.get("lot"), 60) || null;
-  const candidates = picks.filter((p) => (pickId ? p.id === pickId : true) && (!gtin || p.gtin === gtin));
+  // Picking by scan: the bin label is scanned first and packs must come from that bin.
+  const bin = text(fd.get("bin"), 40);
+  if (stage === "pick" && code && !bin) fail(page(id), "Scan the bin label first, then the packs from that bin.");
+  const inBin = (p: { location_code: string }) => !bin || p.location_code.toUpperCase() === bin.toUpperCase();
+  const anyBin = picks.filter((p) => (pickId ? p.id === pickId : true) && (!gtin || p.gtin === gtin));
+  const candidates = anyBin.filter(inBin);
+  if (!candidates.length && anyBin.length && bin) {
+    await audit(user, "erp.shipment.scan.wrong", "erp_shipments", id, { code, bin, reason: "pack is not picked from this bin" });
+    fail(page(id), `Wrong bin: ${anyBin[0].product_name} on this pick list comes from ${[...new Set(anyBin.map((p) => p.location_code))].join(" or ")}, not ${bin}. Put it back.`);
+  }
   if (!candidates.length) {
     await audit(user, "erp.shipment.scan.wrong", "erp_shipments", id, { code, reason: "product not on this pick list" });
     fail(page(id), gtin ? `Wrong product: GTIN ${gtin} is not on this pick list.` : "Not on this pick list.");

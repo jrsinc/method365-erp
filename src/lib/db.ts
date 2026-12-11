@@ -252,6 +252,22 @@ function migrateErp(db: DatabaseSync) {
       `);
     }
   }
+  if (current < 5) {
+    // Receiving: box check first (outside of the shipment), data-logger number, DSCSA / EPCIS received, and the
+    // serials an EPCIS file says were shipped (to match against what is scanned).
+    const cols = new Set((db.prepare("SELECT name FROM pragma_table_info('erp_receipts')").all() as { name: string }[]).map((c) => c.name));
+    const add = (c: string, t: string) => { if (!cols.has(c)) db.exec(`ALTER TABLE erp_receipts ADD COLUMN ${c} ${t}`); };
+    add("logger_no", "TEXT"); add("epcis_received", "INTEGER"); add("box_count", "INTEGER"); add("box_note", "TEXT");
+    add("box_checked_by", "TEXT"); add("box_checked_at", "TEXT");
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS erp_epcis_items (
+        id TEXT PRIMARY KEY, receipt_id TEXT NOT NULL REFERENCES erp_receipts(id) ON DELETE CASCADE, file_id TEXT,
+        gtin TEXT NOT NULL, serial TEXT NOT NULL, lot TEXT, expiry TEXT, parent TEXT, event_time TEXT,
+        UNIQUE (receipt_id, gtin, serial)
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_epcis_items_receipt ON erp_epcis_items(receipt_id);
+    `);
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

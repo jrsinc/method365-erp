@@ -19,11 +19,16 @@ export async function uploadFile(fd: FormData) {
   const back = safeNext(text(fd.get("back")));
   const kind = text(fd.get("kind"), 40) || "Other";
   if (!ENTITIES[entity]?.(user)) fail(back, "You can't upload files here.");
-  const file = fd.get("file");
-  if (!(file instanceof File)) fail(back, "Choose a file.");
-  const saved = await saveFile(file, entity, entityId, kind, user.id);
-  if (typeof saved === "string") fail(back, saved);
-  await audit(user, "erp.file.upload", entity, entityId, { file: saved.filename, kind, size: saved.size, sha256: saved.sha256 });
+  // Several files at once (all the documents that came with a delivery).
+  const files = fd.getAll("file").filter((f): f is File => f instanceof File && f.size > 0).slice(0, 20);
+  if (!files.length) fail(back, "Choose a file.");
+  const names: string[] = [];
+  for (const file of files) {
+    const saved = await saveFile(file, entity, entityId, kind, user.id);
+    if (typeof saved === "string") fail(back, names.length ? `Uploaded ${names.join(", ")}; ${file.name}: ${saved}` : saved);
+    await audit(user, "erp.file.upload", entity, entityId, { file: saved.filename, kind, size: saved.size, sha256: saved.sha256 });
+    names.push(saved.filename);
+  }
   revalidatePath(back);
-  done(back, `Uploaded ${saved.filename}.`);
+  done(back, `Uploaded ${names.length === 1 ? names[0] : `${names.length} files`}.`);
 }

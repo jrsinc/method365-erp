@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ScanInput } from "@/components/scanner";
 import { parseGs1, ndcDigitsFromGtin } from "@/lib/gs1";
 import { daysUntil } from "@/lib/dates";
@@ -13,8 +13,14 @@ export type LineOption = {
 
 const field = "min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-base outline-none focus:border-accent focus:ring-2 focus:ring-accent/30";
 
-/** Scan → the PO line, lot, expiry and quantity are filled in; the person checks, picks the bin and adds the line. */
-export function AddLine({ receiptId, lines, action }: { receiptId: string; lines: LineOption[]; action: (fd: FormData) => void }) {
+/**
+ * Open the box and scan the packs one by one: the first scan fills in the PO line, lot and expiry; each further scan of
+ * the same lot counts one more pack (or adds its serial number). Then pick the bin and add the line.
+ * epcis: "gtin|serial" → lot from the supplier's EPCIS file, for an instant check (the server checks again).
+ */
+export function AddLine({ receiptId, lines, action, initialCode, epcis = {} }: {
+  receiptId: string; lines: LineOption[]; action: (fd: FormData) => void; initialCode?: string; epcis?: Record<string, string>;
+}) {
   const [lineId, setLineId] = useState(lines.length === 1 ? lines[0].id : "");
   const [lot, setLot] = useState("");
   const [expiry, setExpiry] = useState("");
@@ -44,31 +50,59 @@ export function AddLine({ receiptId, lines, action }: { receiptId: string; lines
       }
     }
     if (!match) return;
-    if (match.id !== lineId) { setSerials([]); }
+    // A different product or lot starts a new line: one line per product + lot.
+    const sameBatch = match.id === lineId && (!g.lot || g.lot === lot);
+    if (!sameBatch) { setSerials([]); setQty(""); }
+    const hasEpcis = Object.keys(epcis).length > 0;
+    if (hasEpcis && match.serial_controlled && g.serial && g.gtin) {
+      const k = `${g.gtin}|${g.serial}`;
+      if (!(k in epcis)) {
+        setMsg({ kind: "err", text: `Serial ${g.serial} is NOT in the EPCIS file. Possible suspect product (DSCSA): set this pack aside and tell QA.` });
+        return;
+      }
+      if (epcis[k] && g.lot && epcis[k] !== g.lot) {
+        setMsg({ kind: "err", text: `EPCIS says lot ${epcis[k]} for serial ${g.serial}, the pack says ${g.lot}. Set it aside and tell QA.` });
+        return;
+      }
+    }
     setLineId(match.id);
     if (g.lot) setLot(g.lot);
     if (g.expiry) setExpiry(g.expiry);
     if (g.mfgDate) setMfg(g.mfgDate);
+    let dupSerial = false;
     if (match.serial_controlled && g.serial) {
-      setSerials((s) => {
-        const next = s.includes(g.serial!) ? s : [...s, g.serial!];
-        setQty(String(next.length));
-        return next;
-      });
+      const base = sameBatch ? serials : [];
+      dupSerial = base.includes(g.serial);
+      const next = dupSerial ? base : [...base, g.serial];
+      setSerials(next);
+      setQty(String(next.length));
     } else if (g.count) setQty(String(g.count));
     else if (g.sscc && match.units_per_case) setQty(String(match.units_per_case));
-    else setQty((q) => q || "1");
+    else setQty((q) => (sameBatch && q ? String(Number(q) + 1) : "1"));
+    if (dupSerial) { setMsg({ kind: "err", text: `Serial ${g.serial} is already scanned. Same pack twice?` }); return; }
     const left = daysUntil(g.expiry);
     if (left != null && left < match.min_shelf_life_days) {
       setMsg({ kind: "err", text: `Short expiry: ${left} days left, minimum ${match.min_shelf_life_days}. Set aside and tell QA.` });
     } else {
-      setMsg({ kind: "ok", text: `${match.name}${g.lot ? ` · lot ${g.lot}` : ""}${g.expiry ? ` · exp ${g.expiry}` : ""}${g.serial ? ` · serial ${g.serial}` : ""}` });
+      setMsg({ kind: "ok", text: `✓ ${match.name}${g.lot ? ` · lot ${g.lot}` : ""}${g.expiry ? ` · exp ${g.expiry}` : ""}${g.serial ? ` · serial ${g.serial}` : ""}${hasEpcis && g.serial ? " · in EPCIS ✓" : ""}` });
     }
-  }, [lines, lineId, line]);
+  }, [lines, lineId, line, lot, serials, epcis]);
+
+  // A product scanned on the Receive page (to find its PO) counts as the first pack.
+  const first = useRef(false);
+  useEffect(() => {
+    if (initialCode && !first.current) { first.current = true; onScan(initialCode); }
+  }, [initialCode, onScan]);
 
   return (
     <div className="space-y-3">
-      <ScanInput onScan={onScan} placeholder="Scan the product barcode (GS1 DataMatrix / GS1-128 / NDC)" />
+      <ScanInput onScan={onScan} placeholder="Scan each pack (GS1 DataMatrix / GS1-128 / NDC)" />
+      {line && Number(qty) > 0 && (
+        <p className="rounded-xl border-2 border-accent/40 bg-accent-soft/40 px-4 py-3 text-lg">
+          <b className="text-2xl">{qty}</b> pack(s) of <b>{line.name}</b>{lot ? <> · lot <b>{lot}</b></> : null} · {line.remaining} left on the PO.
+          <span className="block text-sm text-ink-3">Keep scanning packs of this lot, then press “Add to receipt”. A different lot starts a new line.</span>
+        </p>
+      )}
       {msg && (
         <p role="status" className={`rounded-xl px-4 py-3 font-medium ${msg.kind === "ok" ? "bg-good-soft text-good" : "bg-danger-soft text-danger"}`}>{msg.text}</p>
       )}

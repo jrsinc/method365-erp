@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { LOCATION_KINDS, STATUS_CSS, type LocationKind, type StockStatus } from "@/lib/inventory/constants";
+import { LOCATION_KINDS, STATUS_CSS, STATUS_LABEL, type LocationKind } from "@/lib/inventory/constants";
 
 export type SP = Record<string, string | string[] | undefined>;
 export const sp1 = (sp: SP, k: string) => (Array.isArray(sp[k]) ? sp[k]![0] : sp[k]) ?? "";
@@ -48,13 +48,13 @@ export function Card({ title, children, actions, pad = true }: { title?: React.R
 }
 
 export function StatusBadge({ status }: { status: string }) {
-  const css = STATUS_CSS[status as StockStatus] ?? "bg-surface-2 text-ink-2 ring-line";
-  return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-sm font-semibold ring-1 ${css}`}>{status}</span>;
+  const css = STATUS_CSS[status] ?? "bg-surface-2 text-ink-2 ring-line";
+  return <span className={`inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-sm font-semibold ring-1 ${css}`}>{STATUS_LABEL[status] ?? status}</span>;
 }
 
 export function KindBadge({ kind }: { kind: string }) {
   const k = LOCATION_KINDS[kind as LocationKind];
-  return <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-bold ${k?.css ?? "bg-surface-2"}`}>{kind}{k ? ` · ${k.colour}` : ""}</span>;
+  return <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-bold ${k?.css ?? "bg-surface-2"}`}>{k ? `${k.colour} · ${k.label}` : kind}</span>;
 }
 
 export function Field({ label, hint, children, className = "" }: { label: string; hint?: React.ReactNode; children: React.ReactNode; className?: string }) {

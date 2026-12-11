@@ -4,7 +4,7 @@ import { requirePerm } from "../auth/dal";
 import { all, get, newId, run, tx } from "../db";
 import { audit } from "../audit";
 import { done, fail, num, opt, text } from "../flash";
-import { LOCATION_KIND_NAMES, ZONES, type LocationKind } from "../inventory/constants";
+import { LOCATION_KIND_NAMES, binPrefix, ZONES, type LocationKind } from "../inventory/constants";
 import { setErpSetting } from "../erp-settings";
 
 const BACK = "/settings";
@@ -28,8 +28,8 @@ export async function saveWarehouse(fd: FormData) {
 }
 
 /**
- * Adds bins in bulk: prefix + numbers, e.g. prefix "Q-FR-" from 1 to 5 → Q-FR-01 … Q-FR-05.
- * Or a single code when "to" is empty.
+ * Adds bins in bulk, numbered on from the last one: BIN-AMB-001, BIN-AMB-002 …
+ * Or a single typed code when "How many" is empty.
  */
 export async function addLocations(fd: FormData) {
   const user = await requirePerm("erp.settings");
@@ -37,19 +37,25 @@ export async function addLocations(fd: FormData) {
   const kind = text(fd.get("kind")) as LocationKind;
   const zone = text(fd.get("zone"));
   const hazmat = fd.get("hazmat") === "on" ? 1 : 0;
-  const prefix = text(fd.get("prefix"), 30).toUpperCase().replace(/\s+/g, "");
-  const from = num(fd.get("from")), to = num(fd.get("to"));
   if (!get("SELECT 1 FROM erp_warehouses WHERE id = ?", warehouseId)) fail(BACK, "Choose a warehouse.");
   if (!LOCATION_KIND_NAMES.includes(kind)) fail(BACK, "Choose what the bins are for.");
   if (!(ZONES as readonly string[]).includes(zone)) fail(BACK, "Choose a temperature zone.");
-  if (!prefix) fail(BACK, "Enter a bin code or prefix.");
+  // Bin names: BIN-<zone>-<type>-001, e.g. BIN-AMB-001 (store), BIN-COLD-QRN-001 (quarantine), BIN-AMB-REJ-001 (red).
+  // The admin may type another prefix, or one full code (with "How many" empty).
+  const typed = text(fd.get("prefix"), 30).toUpperCase().replace(/\s+/g, "").replace(/[^A-Z0-9-]/g, "");
+  const prefix = typed || binPrefix(zone, kind);
+  const count = num(fd.get("count"));
+  const taken = all<{ code: string }>("SELECT code FROM erp_locations WHERE warehouse_id = ?", warehouseId).map((r) => r.code);
   let codes: string[];
-  if (Number.isFinite(from) && Number.isFinite(to) && fd.get("to") !== "") {
-    if (from < 0 || to < from || to - from > 199) fail(BACK, "Use a range of up to 200 bins, e.g. 1 to 20.");
-    const width = Math.max(2, String(to).length);
-    codes = Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${String(from + i).padStart(width, "0")}`);
-  } else codes = [prefix];
-  const existing = new Set(all<{ code: string }>("SELECT code FROM erp_locations WHERE warehouse_id = ?", warehouseId).map((r) => r.code));
+  if (typed && fd.get("count") === "") codes = [typed];
+  else {
+    const n = Number.isInteger(count) && count > 0 ? count : 1;
+    if (n > 200) fail(BACK, "Add up to 200 bins at a time.");
+    const last = Math.max(0, ...taken.filter((c) => c.startsWith(prefix) && /^\d+$/.test(c.slice(prefix.length))).map((c) => Number(c.slice(prefix.length))));
+    const start = Number.isInteger(num(fd.get("from"))) && num(fd.get("from")) > 0 ? num(fd.get("from")) : last + 1;
+    codes = Array.from({ length: n }, (_, i) => `${prefix}${String(start + i).padStart(3, "0")}`);
+  }
+  const existing = new Set(taken);
   const add = codes.filter((c) => !existing.has(c));
   tx(() => {
     for (const c of add) run("INSERT INTO erp_locations(id, warehouse_id, code, kind, zone, hazmat) VALUES (?,?,?,?,?,?)", newId(), warehouseId, c, kind, zone, hazmat);

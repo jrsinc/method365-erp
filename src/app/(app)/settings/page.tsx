@@ -46,16 +46,15 @@ export default async function Settings({ searchParams }: { searchParams: Promise
       <Card title="Bins and locations">
         <p className="mb-3 text-sm text-ink-2">
           Each bin has a <b>kind</b> (colour) that decides which stock it may hold, and a <b>temperature zone</b>. Stock can only be put
-          where both match: {LOCATION_KIND_NAMES.map((k) => `${k} = ${LOCATION_KINDS[k].colour} (${LOCATION_KINDS[k].holds.join(", ")})`).join("; ")}.
+          where both match: {LOCATION_KIND_NAMES.map((k) => `${LOCATION_KINDS[k].colour} = ${LOCATION_KINDS[k].label} (${LOCATION_KINDS[k].holds.join(", ")})`).join("; ")}. New bins are named BIN-zone-type-number, e.g. BIN-AMB-001, BIN-COLD-QRN-001, BIN-AMB-REJ-001.
         </p>
         {warehouses.length > 0 && (
-          <form action={addLocations} className="mb-4 grid gap-2 rounded-xl border border-dashed border-line p-3 sm:grid-cols-3 lg:grid-cols-[1fr_1fr_1.4fr_1fr_5rem_5rem_auto_auto] lg:items-end">
+          <form action={addLocations} className="mb-4 grid gap-2 rounded-xl border border-dashed border-line p-3 sm:grid-cols-3 lg:grid-cols-[1fr_1.4fr_1.4fr_6rem_1.2fr_auto_auto] lg:items-end">
             <Field label="Warehouse"><Select name="warehouse_id" options={warehouses.map((w) => ({ v: w.id, l: w.code }))} required /></Field>
-            <Field label="Kind"><Select name="kind" options={LOCATION_KIND_NAMES} required /></Field>
+            <Field label="Type (colour)"><Select name="kind" options={LOCATION_KIND_NAMES.map((k) => ({ v: k, l: `${LOCATION_KINDS[k].colour}: ${LOCATION_KINDS[k].label}` }))} required /></Field>
             <Field label="Zone"><Select name="zone" options={ZONES} required /></Field>
-            <Field label="Code or prefix"><input name="prefix" placeholder="Q-FR-" className={input} required /></Field>
-            <Field label="From"><input name="from" type="number" min={0} placeholder="1" className={input} /></Field>
-            <Field label="To"><input name="to" type="number" min={0} placeholder="5" className={input} /></Field>
+            <Field label="How many"><input name="count" type="number" min={1} max={200} defaultValue={1} className={input} /></Field>
+            <Field label="Prefix (optional)" hint="Empty = automatic, e.g. BIN-AMB-, BIN-COLD-QRN-"><input name="prefix" placeholder="automatic" className={input} /></Field>
             <label className="flex min-h-12 items-center gap-2"><input type="checkbox" name="hazmat" className="size-5" /> Hazmat</label>
             <button className={btnPrimary}>Add bins</button>
           </form>
