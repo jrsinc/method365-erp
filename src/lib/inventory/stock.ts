@@ -76,6 +76,19 @@ export function suggestLocations(productId: string, status: StockStatus, warehou
 
 type Ref = { ref_type: string; ref_id: string; ref_number?: string | null; reason?: string | null };
 
+/** Quantity of a stock row reserved by open shipments. */
+export const reservedQty = (stockId: string) =>
+  get<{ q: number | null }>("SELECT SUM(qty) q FROM erp_picks WHERE stock_id = ? AND status IN ('Reserved','Picked')", stockId)?.q ?? 0;
+
+function reservedGuard(stockId: string, keep: number) {
+  const r = reservedQty(stockId);
+  if (r > keep) {
+    const shp = get<{ number: string }>(
+      "SELECT s.number FROM erp_picks p JOIN erp_shipments s ON s.id = p.shipment_id WHERE p.stock_id = ? AND p.status IN ('Reserved','Picked') LIMIT 1", stockId);
+    throw new StockError(`${r} of this stock is reserved for shipment ${shp?.number ?? ""}. Cancel or change that pick first.`);
+  }
+}
+
 function movement(userId: string, type: string, s: { product_id: string; lot_id: string | null; unit_cost: number | null },
   from: { loc: string | null; status: string | null }, to: { loc: string | null; status: string | null }, qty: number, ref: Ref) {
   run(
@@ -113,6 +126,7 @@ export function moveStock(userId: string, stockId: string, qty: number, toLocati
   if (!s) throw new StockError("That stock no longer exists.");
   if (!(qty > 0) || qty > s.qty) throw new StockError(`Quantity must be between 1 and ${s.qty}.`);
   if (toLocationId === s.location_id && toStatus === s.status) throw new StockError("Nothing to change: same location and status.");
+  if (reservedQty(s.id) > 0) reservedGuard(s.id, 0);
   const problem = putawayProblem(s.product_id, getLocation(toLocationId), toStatus, receiptOfStock(s.id));
   if (problem) throw new StockError(problem);
 
@@ -141,9 +155,21 @@ export function setStockQty(userId: string, stockId: string, newQty: number, ref
   if (!(newQty >= 0)) throw new StockError("Quantity can't be negative.");
   const delta = newQty - s.qty;
   if (delta === 0) throw new StockError("The quantity is unchanged.");
+  reservedGuard(s.id, newQty);
   if (newQty === 0) run("DELETE FROM erp_stock WHERE id = ?", s.id);
   else run("UPDATE erp_stock SET qty = ? WHERE id = ?", newQty, s.id);
   movement(userId, "adjust", s, { loc: s.location_id, status: s.status }, { loc: s.location_id, status: s.status }, delta, ref);
+}
+
+/** Stock leaves the warehouse with a shipment (Released stock only). */
+export function issueStock(userId: string, stockId: string, qty: number, ref: Ref) {
+  const s = getStock(stockId);
+  if (!s) throw new StockError("Picked stock no longer exists.");
+  if (s.status !== "Released") throw new StockError(`Picked stock is now ${s.status}, not Released: it can't be shipped.`);
+  if (!(qty > 0) || qty > s.qty) throw new StockError(`Only ${s.qty} left in the bin, ${qty} to ship.`);
+  if (s.qty === qty) run("DELETE FROM erp_stock WHERE id = ?", s.id);
+  else run("UPDATE erp_stock SET qty = qty - ? WHERE id = ?", qty, s.id);
+  movement(userId, "ship", s, { loc: s.location_id, status: s.status }, { loc: null, status: null }, qty, ref);
 }
 
 /** Find or create the lot record for a product. */

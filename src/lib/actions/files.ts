@@ -9,6 +9,7 @@ import { safeNext } from "../auth/config";
 /** Which entities accept uploads, and who may upload. Files can't be deleted (GxP record); upload a corrected one. */
 const ENTITIES: Record<string, (u: Parameters<typeof can>[0]) => boolean> = {
   erp_receipts: (u) => can(u, "erp.receive") || can(u, "erp.qa"),
+  erp_shipments: (u) => can(u, "erp.ship") || can(u, "erp.qa"),
 };
 
 export async function uploadFile(fd: FormData) {

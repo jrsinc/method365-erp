@@ -166,7 +166,7 @@ function migrateErp(db: DatabaseSync) {
 
       -- Stock adjustments with reason, reference and approval above the set value.
       CREATE TABLE IF NOT EXISTS erp_adjustments (
-        id TEXT PRIMARY KEY, number TEXT UNIQUE, stock_id TEXT NOT NULL REFERENCES erp_stock(id),
+        id TEXT PRIMARY KEY, number TEXT UNIQUE, stock_id TEXT NOT NULL,
         product_id TEXT NOT NULL, lot_id TEXT, location_id TEXT NOT NULL,
         qty_before REAL NOT NULL, qty_after REAL NOT NULL, value REAL, reason TEXT NOT NULL, reference TEXT,
         status TEXT NOT NULL, requested_by TEXT NOT NULL, requested_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -196,6 +196,61 @@ function migrateErp(db: DatabaseSync) {
       INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('receipt', 'GRN-'), ('adjustment', 'ADJ-');
       INSERT OR IGNORE INTO erp_settings(key, value) VALUES ('adjust_approval_limit', '500'), ('default_min_shelf_life_days', '180');
     `);
+  }
+  if (current < 3) {
+    db.exec(`
+      -- Customer GDP qualification, kept by QA in the ERP until the CRM has its own field (CRM-CHANGES.md).
+      CREATE TABLE IF NOT EXISTS erp_customers (
+        account_id TEXT PRIMARY KEY, qa_status TEXT NOT NULL DEFAULT 'Not qualified', note TEXT,
+        updated_by TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      -- Shipments (FRM/OPS/019 Distribution Checklist): one per hand-over, against a CRM sales order.
+      CREATE TABLE IF NOT EXISTS erp_shipments (
+        id TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, so_id TEXT NOT NULL, warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id),
+        status TEXT NOT NULL DEFAULT 'Picking',
+        temp_class TEXT, requestor TEXT, request_date TEXT, client_docs TEXT, trd_required INTEGER NOT NULL DEFAULT 0, trd_qty INTEGER,
+        s2 TEXT, s3 TEXT, s4 TEXT,
+        trd_serial TEXT, trd_on_at TEXT, carrier TEXT, waybill TEXT, invoice_no TEXT, notes TEXT, qa_note TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        picked_by TEXT, picked_at TEXT, checked_by TEXT, checked_at TEXT, packed_by TEXT, packed_at TEXT, shipped_by TEXT, shipped_at TEXT,
+        cancelled_by TEXT, cancelled_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_shipments_so ON erp_shipments(so_id);
+
+      -- What to pick: a reservation on one stock row (lot + bin), FEFO. Reserved stock can't be moved or adjusted.
+      CREATE TABLE IF NOT EXISTS erp_picks (
+        id TEXT PRIMARY KEY, shipment_id TEXT NOT NULL REFERENCES erp_shipments(id), so_item_id TEXT NOT NULL,
+        product_id TEXT NOT NULL, stock_id TEXT, lot_id TEXT, location_id TEXT NOT NULL, qty REAL NOT NULL CHECK (qty > 0),
+        scanned_qty REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Reserved'
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_picks_stock ON erp_picks(stock_id, status);
+      CREATE INDEX IF NOT EXISTS idx_erp_picks_shipment ON erp_picks(shipment_id);
+
+      INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('shipment', 'SHP-');
+    `);
+  }
+  if (current < 4) {
+    // Stock rows are split, merged and used up, so an adjustment must not hold a foreign key to one (it keeps
+    // product, lot and bin itself). Rebuild erp_adjustments without it, keeping the data.
+    const fk = db.prepare("SELECT 1 FROM pragma_foreign_key_list('erp_adjustments') WHERE \"table\" = 'erp_stock'").get();
+    if (fk) {
+      db.exec(`
+        BEGIN;
+        CREATE TABLE erp_adjustments_new (
+          id TEXT PRIMARY KEY, number TEXT UNIQUE, stock_id TEXT NOT NULL,
+          product_id TEXT NOT NULL, lot_id TEXT, location_id TEXT NOT NULL,
+          qty_before REAL NOT NULL, qty_after REAL NOT NULL, value REAL, reason TEXT NOT NULL, reference TEXT,
+          status TEXT NOT NULL, requested_by TEXT NOT NULL, requested_at TEXT NOT NULL DEFAULT (datetime('now')),
+          decided_by TEXT, decided_at TEXT, decision_note TEXT
+        );
+        INSERT INTO erp_adjustments_new SELECT id, number, stock_id, product_id, lot_id, location_id, qty_before, qty_after, value, reason, reference,
+          status, requested_by, requested_at, decided_by, decided_at, decision_note FROM erp_adjustments;
+        DROP TABLE erp_adjustments;
+        ALTER TABLE erp_adjustments_new RENAME TO erp_adjustments;
+        COMMIT;
+      `);
+    }
   }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));

@@ -45,4 +45,7 @@ Step-by-step local testing with test data and test barcodes: [docs/LOCAL-TESTING
   receiving against CRM POs with GS1 barcode / camera scan, quarantine-first stock, QA release with e-signature and
   four-eyes rule, FRM/OPS/007 Goods Receipt Report and WH/LBL/001-02 bin label printing, moves, hold/release,
   adjustments with approval, file attachments, reports with CSV export.
-- Next: Ship (pick, QA second check, FRM/OPS/019), cycle counts, temperature monitoring, recalls.
+- Step 3 (outbound): ship against CRM sales orders. QA-qualified customers only, FEFO reservations, scan-picking with
+  lot checks, QA second check by a different person, packing, hand-over (stock issued, CRM SO status updated),
+  FRM/OPS/019 Distribution Checklist and FRM/OPS/015 Certificate of Pedigree printing.
+- Next: temperature monitoring and excursions (FRM/OPS/017), cycle counts, returns, recalls.

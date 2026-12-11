@@ -75,6 +75,24 @@ if (!one("SELECT 1 FROM purchase_orders WHERE supplier_id = ? AND notes = 'ERP t
     randomUUID(), po, p.id, p.name, "NDC", p.ndc, "TEST Manufacturer", "EA", p.qty, p.cost, i));
 }
 
+// A customer (not yet QA-qualified: QA qualifies it in Ship) with a Confirmed sales order.
+let acc = one("SELECT id FROM accounts WHERE name = 'TEST City Hospital Pharmacy'");
+if (!acc) {
+  acc = { id: randomUUID() };
+  run("INSERT INTO accounts(id, number, name, type, city, country, created_at, updated_at) VALUES (?,?,?,?,?,?,datetime('now'),datetime('now'))",
+    acc.id, nextCrm("accounts"), "TEST City Hospital Pharmacy", "Customer", "Boston", "United States");
+}
+if (!one("SELECT 1 FROM sales_orders WHERE account_id = ? AND notes = 'ERP test SO'", acc.id)) {
+  const so = randomUUID();
+  run(`INSERT INTO sales_orders(id, number, account_id, status, order_date, customer_po, currency, bill_to, ship_to, expected_ship_date, notes, created_at, updated_at)
+       VALUES (?,?,?,?,date('now'),?,'USD',?,?,date('now','+3 days'),'ERP test SO',datetime('now'),datetime('now'))`,
+    so, nextCrm("sales_orders"), acc.id, "Confirmed", "HOSP-PO-778", "TEST City Hospital, Accounts Payable\n10 Main St, Boston MA 02110, United States",
+    "TEST City Hospital Pharmacy, Receiving Dock B\n10 Main St, Boston MA 02110, United States");
+  [[made[0], 12], [made[1], 50]].forEach(([p, q], i) => run(
+    "INSERT INTO sales_order_items(id, sales_order_id, product_id, description, material_id_type, material_id, manufacturer, uom, quantity, unit_price, position) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    randomUUID(), so, p.id, p.name, "NDC", p.ndc, "TEST Manufacturer", "EA", q, p.cost * 1.3, i));
+}
+
 // Warehouse MAIN with colour-coded bins in two temperature zones.
 let wh = one("SELECT id FROM erp_warehouses WHERE code = 'MAIN'");
 if (!wh) { wh = { id: randomUUID() }; run("INSERT INTO erp_warehouses(id, code, name, address) VALUES (?,?,?,?)", wh.id, "MAIN", "Main warehouse (TEST)", "1 Test Street, Newark NJ"); }
@@ -101,4 +119,4 @@ const out = path.join(path.dirname(dbPath), "test-barcodes.html");
 fs.writeFileSync(out, `<!doctype html><meta charset="utf-8"><title>ERP test barcodes</title>
 <style>body{font-family:Arial;margin:20px}.c{border:1px solid #ccc;padding:12px;margin:10px 0;break-inside:avoid}.dm svg{width:140px;height:140px}.b{display:inline-block;margin:10px}.b svg{height:70px}</style>
 <h1>ERP test barcodes (test data only)</h1><p>Scan with the camera button on Receive, or type the bracketed text.</p>${cards}<h2>Bin labels</h2>${bins}`);
-console.log(`Seeded ${dbPath}\n  supplier: TEST Pharma Supplies (Approved) + TEST Blocked Supplier\n  products: ${made.length}, PO with ${made.length} lines, warehouse MAIN with ${BINS.length * 3} bins\n  barcodes: ${out}`);
+console.log(`Seeded ${dbPath}\n  supplier: TEST Pharma Supplies (Approved) + TEST Blocked Supplier\n  customer: TEST City Hospital Pharmacy with a Confirmed SO (QA must qualify the customer in Ship)\n  products: ${made.length}, PO with ${made.length} lines, warehouse MAIN with ${BINS.length * 3} bins\n  barcodes: ${out}`);

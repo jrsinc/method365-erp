@@ -54,7 +54,8 @@ The ERP creates only its own `erp_*` tables (`erp_meta`, `erp_sessions`), never 
 | `erp_handoff_codes` | Sets `used_at` (one atomic `UPDATE … WHERE used_at IS NULL AND expires_at > now`). | Sign-in. |
 | `sessions` | Deletes the one CRM session its own session came from. | "Sign out" in the ERP, so a shared warehouse tablet is fully signed out. |
 | `audit_log` | Appends `erp.*` rows (`erp.login`, `erp.login.failed`, `erp.login.denied`, `erp.logout`, later inventory actions). | Always. The table stays append-only. |
-| `purchase_order_items` / `purchase_orders` | Received quantities and status (step 2). | Receiving against a PO. |
+| `purchase_orders` | `status` → Partially received / Received. Received quantities are kept in the ERP's own receipt lines. | Posting a goods receipt (step 2). |
+| `sales_orders` | `status` → Partially shipped / Shipped (only from Confirmed or Partially shipped). Shipped quantities are kept in the ERP's own picks. | Signing "Shipped" on a shipment (step 3). |
 
 The ERP reads `users`, `roles`, `sessions`, `settings` and the order/product tables.
 

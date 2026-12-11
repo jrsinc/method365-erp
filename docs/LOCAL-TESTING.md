@@ -47,7 +47,7 @@ npm run dev                 # in this folder: http://localhost:3002
 ```
 
 Then, once, load test data (an approved supplier, a blocked supplier, 3 products with GTINs, a PO in status Sent,
-warehouse MAIN with yellow/blue/red bins in room-temperature and 2–8 °C zones):
+a customer with a Confirmed sales order, warehouse MAIN with yellow/blue/red bins in room-temperature and 2–8 °C zones):
 
 ```powershell
 npm run seed:test
@@ -70,6 +70,15 @@ It also writes `test-barcodes.html` next to the test database. Open it to scan f
 | Adjustment | Adjust below the limit (Settings, default 500) | Posted at once. Above the limit, or no cost known → waits in Quality for a different person with Approve adjustments. |
 | Files | Receipt → Documents and photos | Upload a CoA / photo (PDF, images, CSV, Excel, ≤ 15 MB). Stored in `data/files` (never committed). |
 | Reports | Reports | On hand, low stock, expiring 30/60/90, FIFO value, movements; **Download CSV**. |
+| Qualify customer | Ship → Customer qualification (QA) | Until QA sets the customer to Qualified, **Pick** is refused (GDP). |
+| Pick | Ship → SO → **Pick** | Released, in-date stock is reserved earliest-expiry first; shortages are listed. Reserved stock can't be moved or adjusted. |
+| Scan-pick | Shipment → scan each pack | A wrong product or wrong lot is refused and logged. "Barcode won't scan?" lets you type the lot instead. |
+| Section 1–2 | Fill order processing, answer the picking questions, sign | A "No" answer blocks the step. |
+| QA check | Sign in as the **other** user → Quality → shipment | The picker can't inspect. QA scans every pack again and confirms the total; Fail sends it back to picking. |
+| Pack and ship | Section 4 (carrier, waybill, TRD) → **Sign: shipped** | Stock leaves the warehouse; the CRM SO becomes Partially shipped / Shipped. |
+| Print | **Print Distribution Checklist**, **Certificate of Pedigree** | FRM/OPS/019 v2.0 with all four sections and signatures; FRM/OPS/015 v5.0, one page per product lot. |
+
+To try shipping you need Released stock first: receive the test PO and have QA release it.
 
 Camera scanning needs `localhost` or https. On a phone on your Wi-Fi, use a USB/Bluetooth scanner or test on the
 server (https) instead.

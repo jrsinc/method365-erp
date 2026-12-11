@@ -19,6 +19,12 @@ export const MEANINGS = {
   adjust_rejected: "Adjustment rejected by",
   hold: "Placed on hold by (QA)",
   release_hold: "Released from hold by (QA)",
+  picked: "Picked by (Operations)",
+  qa_checked: "Inspected by (QA)",
+  qa_check_failed: "Inspection failed (QA)",
+  packed: "Packing performed by",
+  shipped: "Shipped by (Operations)",
+  customer_qualified: "Customer qualification set by (QA)",
 } as const;
 export type Meaning = keyof typeof MEANINGS;
 
