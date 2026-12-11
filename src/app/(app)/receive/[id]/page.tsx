@@ -83,6 +83,52 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
     });
   }
 
+  const dscsa = (
+    <div className="mb-6 rounded-xl border border-line p-4">
+      <h3 className="mb-2 font-semibold">DSCSA data for this shipment</h3>
+      <form action={saveReceiptHeader} className="flex flex-wrap items-end gap-3">
+        <input type="hidden" name="id" value={id} />
+        <input type="hidden" name="fields" value="t3_attached,epcis_received" />
+        <fieldset disabled={!draft || !canReceive} className="contents">
+          <YesNo name="t3_attached" value={r.t3_attached} label="DSCSA data (TI/TS/T3) received" />
+          <YesNo name="epcis_received" value={r.epcis_received} label="EPCIS file received" />
+          {draft && canReceive && <button className={btnSecondary}>Save</button>}
+        </fieldset>
+      </form>
+            <h3 className="mt-4 mb-2 font-semibold">EPCIS file (if the supplier sent it)</h3>
+            {epcis.length === 0 ? (
+              <p className="text-ink-2">Not loaded. Load the supplier&apos;s EPCIS file and each scanned serial is checked against it.</p>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-lg"><b>{epcis.length}</b> serial(s) in the file · <b className="text-good">{matched.length}</b> matched · <b className={notScanned.length ? "text-warn" : ""}>{notScanned.length}</b> not scanned yet{notInEpcis.length ? <> · <b className="text-danger">{notInEpcis.length}</b> scanned but not in the file</> : null}</p>
+                <details>
+                  <summary className="cursor-pointer font-medium text-accent">Show serials</summary>
+                  <div className="overflow-x-auto">
+                    <table className="mt-2 w-full text-sm">
+                      <thead className="text-left text-ink-3"><tr><th className="p-2">GTIN</th><th className="p-2">Serial</th><th className="p-2">Lot</th><th className="p-2">Expiry</th><th className="p-2">Case (SSCC)</th><th className="p-2">Scanned</th></tr></thead>
+                      <tbody>
+                        {epcis.map((e) => (
+                          <tr key={`${e.gtin}|${e.serial}`} className="border-t border-line font-mono">
+                            <td className="p-2">{e.gtin}</td><td className="p-2">{e.serial}</td><td className="p-2">{e.lot ?? "—"}</td><td className="p-2">{fmtDate(e.expiry)}</td><td className="p-2">{e.parent ?? "—"}</td>
+                            <td className="p-2 font-sans">{scanned.has(`${e.gtin}|${e.serial}`) ? <span className="text-good">✓</span> : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              </div>
+            )}
+            {draft && canReceive && (
+              <form action={importEpcis} className="mt-3 flex flex-wrap items-end gap-2">
+                <input type="hidden" name="id" value={id} />
+                <input type="file" name="file" required accept=".xml,.json,application/xml,text/xml,application/json" className="min-h-12 max-w-full rounded-xl border border-line bg-surface p-2" />
+                <button className={btnSecondary}>Load EPCIS file</button>
+              </form>
+            )}
+      </div>
+  );
+
   return (
     <div>
       <PageHeader
@@ -138,15 +184,13 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
         <Card title={draft ? "2. Inside the box: logger and documents (if applicable)" : "Inside the box"}>
           <form action={saveReceiptHeader} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <input type="hidden" name="id" value={id} />
-            <input type="hidden" name="fields" value="logger,logger_no,logger_result,seal_no,coa_attached,t3_attached,epcis_received,po_on_dn,vehicle_note,stock_type,kit_range,seq_range,remarks" />
+            <input type="hidden" name="fields" value="logger,logger_no,logger_result,seal_no,coa_attached,po_on_dn,vehicle_note,stock_type,kit_range,seq_range,remarks" />
             <fieldset disabled={!draft || !canReceive} className="contents">
               <Field label="Data logger in the box"><Select name="logger" options={YES_NO_NA} value={r.logger} placeholder="Choose…" /></Field>
               <Field label="Logger number" hint="Printed on the logger"><input name="logger_no" defaultValue={r.logger_no ?? ""} className={input} autoComplete="off" /></Field>
               <Field label="Logger reading" hint="e.g. no alarm"><input name="logger_result" defaultValue={r.logger_result ?? ""} className={input} /></Field>
               <Field label="Seal number (if any)"><input name="seal_no" defaultValue={r.seal_no ?? ""} className={input} /></Field>
               <YesNo name="coa_attached" value={r.coa_attached} label="CoA in the box" />
-              <YesNo name="t3_attached" value={r.t3_attached} label="DSCSA data (TI/TS/T3)" />
-              <YesNo name="epcis_received" value={r.epcis_received} label="EPCIS file received" />
               <YesNo name="po_on_dn" value={r.po_on_dn} label="PO # on delivery note" />
               <details className="sm:col-span-2 lg:col-span-4">
                 <summary className="cursor-pointer font-medium text-accent">More (stock type, kit / sequence range, remarks)</summary>
@@ -163,51 +207,21 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
           </form>
 
           <h3 className="mt-6 mb-2 font-semibold">Documents in the box</h3>
-          <p className="mb-2 text-sm text-ink-3">Delivery note, invoice, CoA, DSCSA statement, logger file… choose several at once.</p>
+          <p className="mb-2 text-sm text-ink-3">Delivery note, invoice, CoA, logger file… choose several at once.</p>
           <Attachments entity="erp_receipts" entityId={id} canUpload={canFiles} kinds={DOC_KINDS} exclude={(k) => k.startsWith("Box") || k === "EPCIS"} />
 
-          <h3 className="mt-6 mb-2 font-semibold">EPCIS (DSCSA serial data, if the supplier sent it)</h3>
-          {epcis.length === 0 ? (
-            <p className="text-ink-2">Not loaded. Load the supplier&apos;s EPCIS file and each scanned serial is checked against it.</p>
-          ) : (
-            <div className="space-y-2">
-              <p className="text-lg"><b>{epcis.length}</b> serial(s) in the file · <b className="text-good">{matched.length}</b> matched · <b className={notScanned.length ? "text-warn" : ""}>{notScanned.length}</b> not scanned yet{notInEpcis.length ? <> · <b className="text-danger">{notInEpcis.length}</b> scanned but not in the file</> : null}</p>
-              <details>
-                <summary className="cursor-pointer font-medium text-accent">Show serials</summary>
-                <div className="overflow-x-auto">
-                  <table className="mt-2 w-full text-sm">
-                    <thead className="text-left text-ink-3"><tr><th className="p-2">GTIN</th><th className="p-2">Serial</th><th className="p-2">Lot</th><th className="p-2">Expiry</th><th className="p-2">Case (SSCC)</th><th className="p-2">Scanned</th></tr></thead>
-                    <tbody>
-                      {epcis.map((e) => (
-                        <tr key={`${e.gtin}|${e.serial}`} className="border-t border-line font-mono">
-                          <td className="p-2">{e.gtin}</td><td className="p-2">{e.serial}</td><td className="p-2">{e.lot ?? "—"}</td><td className="p-2">{fmtDate(e.expiry)}</td><td className="p-2">{e.parent ?? "—"}</td>
-                          <td className="p-2 font-sans">{scanned.has(`${e.gtin}|${e.serial}`) ? <span className="text-good">✓</span> : "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </details>
-            </div>
-          )}
-          {draft && canReceive && (
-            <form action={importEpcis} className="mt-3 flex flex-wrap items-end gap-2">
-              <input type="hidden" name="id" value={id} />
-              <input type="file" name="file" required accept=".xml,.json,application/xml,text/xml,application/json" className="min-h-12 max-w-full rounded-xl border border-line bg-surface p-2" />
-              <button className={btnSecondary}>Load EPCIS file</button>
-            </form>
-          )}
         </Card>
       )}
 
       {draft && canReceive && (
-        <Card title="3. Scan each pack">
+        <Card title="3. Scan each pack (DSCSA / EPCIS)">
           {!boxChecked ? <Empty>Check the outside of the box first (step 1), then open it and scan the packs one by one.</Empty>
-            : options.length === 0 ? <Empty>This PO has no product lines.</Empty>
+            : <>{dscsa}{options.length === 0 ? <Empty>This PO has no product lines.</Empty>
             : <AddLine key={lines.length} receiptId={id} lines={options} action={addReceiptLine} noPo={!r.po_id} initialCode={sp.code ? String(sp.code) : undefined}
-                epcis={Object.fromEntries(epcis.map((e) => [`${e.gtin}|${e.serial}`, e.lot ?? ""]))} />}
+                epcis={Object.fromEntries(epcis.map((e) => [`${e.gtin}|${e.serial}`, e.lot ?? ""]))} />}</>}
         </Card>
       )}
+      {!draft && <Card title="DSCSA / EPCIS">{dscsa}</Card>}
 
       <Card title={draft ? "4. Lines on this receipt" : "Lines"} pad={false}>
         {lines.length === 0 ? <div className="p-4"><Empty>Nothing added yet.</Empty></div> : (

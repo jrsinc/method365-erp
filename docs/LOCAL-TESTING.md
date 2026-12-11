@@ -94,7 +94,7 @@ BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another p
 ### Receiving: what changed (Dec 2026)
 
 * **Outside of the box first, only what you can see on the label**: carrier and "box damaged?" are the only required
-  fields, then **Box OK: open it**. Logger, CoA, DSCSA and EPCIS are in **Inside the box (if applicable)**; posting
+  fields, then **Box OK: open it**. Logger, CoA and documents are in **Inside the box (if applicable)**; DSCSA data and the EPCIS file are in **Scan each pack**; posting
   needs only the carrier and the logger answer (and its number when there is one).
 * **Photos**: one **Add photos** button. Choose or take any number; they save by themselves (turned into JPEG on the
   phone). **Open all photos as one PDF** gives one page per photo, headed with product name, NDC, PO, vendor ref, lot.
