@@ -8,15 +8,17 @@ export type Person = { id: string; name: string };
 /** Active users, for "who to tell" pickers. */
 export const activePeople = () => all<Person>("SELECT id, name FROM users WHERE active = 1 ORDER BY name");
 
-/** People an admin chose in Settings to hear about every receipt. */
-export function receivingWatchers(): string[] {
-  const v = get<{ value: string }>("SELECT value FROM erp_settings WHERE key = 'receiving_notify'")?.value ?? "";
+/** People an admin chose in Settings to be told about an area of work. */
+export type WatchKey = "receiving_notify" | "temperature_notify";
+export function watchers(key: WatchKey): string[] {
+  const v = get<{ value: string }>("SELECT value FROM erp_settings WHERE key = ?", key)?.value ?? "";
   return v.split(",").filter(Boolean);
 }
-
-export function setReceivingWatchers(ids: string[]) {
-  run("INSERT INTO erp_settings(key, value) VALUES ('receiving_notify', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", ids.join(","));
+export function setWatchers(key: WatchKey, ids: string[]) {
+  run("INSERT INTO erp_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, ids.join(","));
 }
+export const receivingWatchers = () => watchers("receiving_notify");
+export const setReceivingWatchers = (ids: string[]) => setWatchers("receiving_notify", ids);
 
 const erpUrl = (path: string) => `${(process.env.ERP_PUBLIC_URL ?? "").replace(/\/+$/, "")}${path}`;
 
@@ -41,7 +43,7 @@ export function erpPath(href: string | null): string | null {
   if (base && href.startsWith(base + "/")) return href.slice(base.length);
   try {
     const u = new URL(href);
-    return /^\/(receive|ship|stock|quality|items)\b/.test(u.pathname) ? u.pathname + u.search : null;
+    return /^\/(receive|ship|stock|quality|items|temperature)\b/.test(u.pathname) ? u.pathname + u.search : null;
   } catch {
     return null;
   }

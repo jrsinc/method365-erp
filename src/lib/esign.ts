@@ -25,6 +25,12 @@ export const MEANINGS = {
   packed: "Packing performed by",
   shipped: "Shipped by (Operations)",
   customer_qualified: "Customer qualification set by (QA)",
+  temp_ack_ops: "Alarm acknowledged and reviewed by (Operations)",
+  temp_ack_qa: "Alarm reviewed and approved by (QA)",
+  temp_hold: "Area stock placed on hold after excursion by (QA)",
+  temp_release: "Area stock released after excursion by (QA)",
+  temp_review_om: "Reviewed by Operation Manager",
+  temp_review_qa: "Reviewed and approved by QA",
 } as const;
 export type Meaning = keyof typeof MEANINGS;
 

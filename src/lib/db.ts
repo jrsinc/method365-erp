@@ -282,6 +282,52 @@ function migrateErp(db: DatabaseSync) {
     const cols = db.prepare("PRAGMA table_info(erp_receipts)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "notify_to")) db.exec("ALTER TABLE erp_receipts ADD COLUMN notify_to TEXT");
   }
+  if (current < 7) {
+    db.exec(`
+      -- Temperature monitoring (SOP OPS-004 5.10, Annexures 1-2; FRM/OPS/017).
+      CREATE TABLE IF NOT EXISTS erp_temp_points (
+        id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id),
+        area TEXT, profile TEXT NOT NULL, rh INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS erp_temp_readings (
+        point_id TEXT NOT NULL REFERENCES erp_temp_points(id), reading_at TEXT NOT NULL, temp REAL, rh REAL,
+        source TEXT NOT NULL, file_id TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (point_id, reading_at)
+      );
+      CREATE TABLE IF NOT EXISTS erp_temp_daily (
+        id TEXT PRIMARY KEY, point_id TEXT NOT NULL REFERENCES erp_temp_points(id), day TEXT NOT NULL,
+        tmin REAL, tmax REAL, tavg REAL, rhmin REAL, rhmax REAL, rhavg REAL, source TEXT NOT NULL,
+        performed_by TEXT, performed_at TEXT, remarks TEXT, UNIQUE (point_id, day)
+      );
+      CREATE TABLE IF NOT EXISTS erp_temp_alarms (
+        id TEXT PRIMARY KEY, point_id TEXT NOT NULL REFERENCES erp_temp_points(id), kind TEXT NOT NULL,
+        started_at TEXT NOT NULL, ended_at TEXT, level TEXT NOT NULL, min_value REAL, max_value REAL, minutes INTEGER NOT NULL DEFAULT 0,
+        excursion INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL,
+        ops_by TEXT, ops_at TEXT, ops_note TEXT, qa_by TEXT, qa_at TEXT, qa_note TEXT,
+        deviation_no TEXT, hold_applied INTEGER NOT NULL DEFAULT 0, hold_released INTEGER NOT NULL DEFAULT 0, held_ids TEXT, status TEXT NOT NULL DEFAULT 'Open',
+        UNIQUE (point_id, kind, started_at)
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_temp_alarms_status ON erp_temp_alarms(status);
+      CREATE TABLE IF NOT EXISTS erp_temp_reviews (
+        id TEXT PRIMARY KEY, warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id), month TEXT NOT NULL,
+        om_by TEXT, om_at TEXT, qa_by TEXT, qa_at TEXT, UNIQUE (warehouse_id, month)
+      );
+
+      -- Reusable validated shippers (SOP OPS-034; FRM/OPS/050).
+      CREATE TABLE IF NOT EXISTS erp_shippers (
+        id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, model TEXT, status TEXT NOT NULL DEFAULT 'Ready', uses INTEGER NOT NULL DEFAULT 0,
+        notes TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS erp_shipper_cycles (
+        id TEXT PRIMARY KEY, shipper_id TEXT NOT NULL REFERENCES erp_shippers(id),
+        out_date TEXT NOT NULL, out_ok INTEGER NOT NULL, shipment_ref TEXT, shipment_id TEXT, out_by TEXT NOT NULL, out_at TEXT NOT NULL,
+        in_date TEXT, in_ok INTEGER, in_by TEXT, in_at TEXT,
+        cleaned INTEGER, inspected INTEGER, defects INTEGER, decision TEXT, remarks TEXT, done_by TEXT, done_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_shipper_cycles_shipper ON erp_shipper_cycles(shipper_id);
+    `);
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

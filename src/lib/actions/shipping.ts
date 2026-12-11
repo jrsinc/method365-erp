@@ -25,6 +25,18 @@ function wrap(back: string, fn: () => void) {
   }
 }
 
+/** Picks whose stock is no longer Released (e.g. put on hold after a temperature excursion): they must not go out. */
+function heldPicks(id: string) {
+  return all<{ product: string; lot: string | null; status: string }>(
+    `SELECT p2.name AS product, lt.lot, st.status FROM erp_picks pk JOIN erp_stock st ON st.id = pk.stock_id
+       JOIN products p2 ON p2.id = st.product_id LEFT JOIN erp_lots lt ON lt.id = st.lot_id
+      WHERE pk.shipment_id = ? AND pk.status IN ('Reserved','Picked') AND st.status <> 'Released'`, id);
+}
+function refuseHeld(id: string) {
+  const h = heldPicks(id);
+  if (h.length) fail(page(id), `Stock on this shipment is no longer released: ${h.map((x) => `${x.product}${x.lot ? ` lot ${x.lot}` : ""} (${x.status})`).join("; ")}. Wait for QA, or remove the pick.`);
+}
+
 function shipmentIn(id: string, status: string) {
   const s = getShipment(id);
   if (!s) fail("/ship", "Shipment not found.");
@@ -214,6 +226,7 @@ export async function confirmPicked(fd: FormData) {
   const user = await requirePerm("erp.ship");
   const id = text(fd.get("id"));
   const s = shipmentIn(id, "Picking");
+  refuseHeld(id);
   if (!s.temp_class) fail(page(id), "Fill in Section 1 (order processing) first.");
   const picks = getPicks(id).filter((p) => p.status === "Reserved");
   const missing = picks.filter((p) => p.scanned_qty < p.qty);
@@ -237,6 +250,7 @@ export async function qaInspect(fd: FormData) {
   const user = await requirePerm("erp.qa");
   const id = text(fd.get("id"));
   const s = shipmentIn(id, "Picked");
+  refuseHeld(id);
   if (s.picked_by === user.id) {
     await audit(user, "erp.shipment.qa.denied", "erp_shipments", id, { reason: "four-eyes: same person picked" });
     fail(page(id), "You picked this shipment, so another QA person must inspect it (four-eyes rule).");
@@ -277,6 +291,7 @@ export async function packShipment(fd: FormData) {
   const user = await requirePerm("erp.ship");
   const id = text(fd.get("id"));
   const s = shipmentIn(id, "Checked");
+  refuseHeld(id);
   const a = answers(fd, S4, page(id));
   const no = noes(a, S4);
   if (no.length) fail(page(id), `Can't pack with a “No”: ${no.join(" ")} Fix it first, or get the customer's pre-approval.`);
@@ -302,6 +317,7 @@ export async function shipShipment(fd: FormData) {
   const user = await requirePerm("erp.ship");
   const id = text(fd.get("id"));
   const s = shipmentIn(id, "Packed");
+  refuseHeld(id);
   const so = getSo(s.so_id);
   if (!so) fail(page(id), "The sales order is gone from the CRM.");
   if (so.qa_status !== "Qualified") fail(page(id), `${so.account_name} is no longer QA-qualified (${so.qa_status ?? "Not qualified"}). Don't hand over: tell QA.`);

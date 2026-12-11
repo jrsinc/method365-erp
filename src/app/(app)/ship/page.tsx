@@ -22,7 +22,8 @@ export default async function Ship({ searchParams }: { searchParams: Promise<SP>
 
   return (
     <div>
-      <PageHeader title="Ship" sub="Pick by FEFO against CRM sales orders, QA second check, pack and hand over (SOP OPS-004, FRM/OPS/019)." />
+      <PageHeader title="Ship" sub="Pick by FEFO against CRM sales orders, QA second check, pack and hand over (SOP OPS-004, FRM/OPS/019)."
+        actions={<Link href="/ship/shippers" className={btnSecondary}>Reusable shippers</Link>} />
       <Flash sp={sp} />
 
       {active.length > 0 && (

@@ -1,9 +1,11 @@
 import { Barcode } from "@/lib/barcode";
 
+const MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+/** DD-MMM-YYYY as on the SOP forms (fixed English months; the browser locale would print "SEPT"). */
 export const dmy = (d: string | null | undefined) => {
   if (!d) return "";
-  const t = new Date(d.slice(0, 10) + "T00:00:00Z");
-  return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).toUpperCase().replace(/ /g, "-");
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d);
+  return m && +m[2] >= 1 && +m[2] <= 12 ? `${m[3]}-${MON[+m[2] - 1]}-${m[1]}` : d;
 };
 export const Box = ({ on }: { on: boolean }) => <span className="box">{on ? "✓" : ""}</span>;
 

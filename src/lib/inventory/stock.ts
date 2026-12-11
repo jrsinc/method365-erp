@@ -186,3 +186,17 @@ export function lotId(productId: string, lot: string, expiry: string | null, mfg
   run("INSERT INTO erp_lots(id, product_id, lot, expiry, mfg_date) VALUES (?,?,?,?,?)", id, productId, lot, expiry, mfgDate);
   return id;
 }
+
+/**
+ * Area hold after a temperature excursion (SOP OPS-004 Annexure 2): the stock stays where it is (the whole room or
+ * unit is affected) and only its status changes, Released ↔ Hold. The row keeps its id, so a reserved pick stays
+ * linked, and shipping refuses stock that isn't Released. Other status changes go through moveStock.
+ */
+export function setStatusInPlace(userId: string, stockId: string, toStatus: "Hold" | "Released", type: string, ref: Ref) {
+  const s = getStock(stockId);
+  if (!s) throw new StockError("That stock no longer exists.");
+  const from = toStatus === "Hold" ? "Released" : "Hold";
+  if (s.status !== from) throw new StockError(`Stock is ${s.status}, not ${from}.`);
+  run("UPDATE erp_stock SET status = ? WHERE id = ?", toStatus, s.id);
+  movement(userId, type, s, { loc: s.location_id, status: s.status }, { loc: s.location_id, status: toStatus }, s.qty, ref);
+}

@@ -7,5 +7,7 @@ export const FORMS = {
   "FRM/OPS/007": { number: "JRS/FRM/OPS/007", version: "2.0", title: "GOOD RECEIPT REPORT", sop: "JRS/SOP/OPS/003", effective: "10-AUG-2023" },
   "FRM/OPS/019": { number: "JRS/FRM/OPS/019", version: "2.0", title: "DISTRIBUTION CHECKLIST", sop: "JRS/SOP/OPS/004", effective: "15-OCT-2025" },
   "FRM/OPS/015": { number: "JRS/FRM/OPS/015", version: "5.0", title: "CERTIFICATE OF PEDIGREE", sop: "JRS/SOP/OPS/004", effective: "15-OCT-2025" },
+  "FRM/OPS/017": { number: "JRS/FRM/OPS/017", version: "4.0", title: "TEMPERATURE MONITORING RECORD", sop: "JRS/SOP/OPS/004", effective: "30-APR-2025" },
+  "FRM/OPS/050": { number: "JRS/FRM/OPS/050", version: "1.0", title: "REUSABLE SHIPPER TRACKING REGISTER", sop: "JRS/SOP/OPS/034", effective: "27-APR-2026" },
   "WH/LBL/001": { number: "WH/LBL/001-02", version: "02", title: "PRODUCT IDENTIFICATION LABEL", sop: "JRS/SOP/OPS/004", effective: "" },
 } as const;

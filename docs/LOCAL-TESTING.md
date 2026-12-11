@@ -112,6 +112,25 @@ BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another p
 * Test pack data (real Vijoice labels): GTIN 00300781028843, lot A0HVDF, expiry 2028-10-31, serials 10015596448902,
   10015574389907, 10015592282609, 10016334425163. The test EPCIS file in `m365-testdata` lists these four.
 
+### Temperature and reusable shippers (step 3, Dec 2026)
+
+* **Settings → Temperature monitoring points**: one per probe / node. The node ID must match the monitoring-system
+  export; "Monitors" picks the SOP OPS-004 limits (warehouse 15–25 °C with RH, cold room or fridge 2–8 °C, freezer
+  −25 to −15 °C). **Settings → Temperature notifications**: who gets the bell notice for alarms.
+* **Temperature → Import readings**: a CSV with node, date/time, temperature (and RH). Annexure 1 gives Healthy /
+  Alert / Action; Annexure 2 marks an EXCURSION (outside the limit for 15 min or more, or past the immediate limit).
+  Re-importing the same file adds nothing twice. Test file: `m365-testdata/temperature-test-export.csv` (nodes
+  COLD-01 and WH-01; a 20-minute cold-room rise to 9.1 °C on 10 Dec).
+* **Daily record when the system is down**: one row per area per day (FRM/OPS/017); a value past the limits opens an
+  alarm, and QA decides on the deviation because the duration isn't known.
+* **Alarm page**: Operations acknowledges (e-signature), then a different QA person reviews it, with the deviation
+  number (FRM/QAS/014) required for an excursion. QA can put all released stock of that area **on hold in place**;
+  held stock can't be picked, checked, packed or shipped until QA releases it.
+* **FRM/OPS/017**: monthly record per warehouse, signed by the Operation Manager and then QA (different people, after
+  the month ends, all alarms closed). Print / PDF, or print a blank outage sheet.
+* **Ship → Reusable shippers** (SOP OPS-034, FRM/OPS/050): add a shipper, dispatch it (only Ready, condition ✓), receive
+  it back into quarantine, record cleaning, inspection, defects and Use / Reject. Print the register.
+
 ## 4. Start again from clean
 
 Stop both servers, make a new copy of the database (step 1.1), delete `data/files`, start again and run
