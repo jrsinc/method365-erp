@@ -5,6 +5,13 @@ const nextConfig: NextConfig = {
   // then swaps the folders only if the build succeeded (same as the CRM).
   distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
+  // Barcode rendering runs on the server only.
+  serverExternalPackages: ["bwip-js"],
+  // Uploads (CoA, photos, signed forms) go through Server Actions: allow up to 15 MB per file (plus form overhead).
+  experimental: {
+    serverActions: { bodySizeLimit: "16mb" },
+    proxyClientMaxBodySize: "16mb",
+  },
   turbopack: {
     rules: {
       "*.css": { loaders: ["@tailwindcss/turbopack"], as: "*.css" },

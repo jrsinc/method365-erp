@@ -81,6 +81,122 @@ function migrateErp(db: DatabaseSync) {
       CREATE INDEX IF NOT EXISTS idx_erp_sessions_crm ON erp_sessions(crm_session_hash);
     `);
   }
+  if (current < 2) {
+    db.exec(`
+      -- ERP settings (approval limit, default shelf life...). Key/value like the CRM's settings table.
+      CREATE TABLE IF NOT EXISTS erp_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+      -- Document numbers (GRN-2026-00001, ADJ-2026-00001...).
+      CREATE TABLE IF NOT EXISTS erp_numbering (entity TEXT PRIMARY KEY, prefix TEXT NOT NULL, next_number INTEGER NOT NULL DEFAULT 1, padding INTEGER NOT NULL DEFAULT 5);
+
+      CREATE TABLE IF NOT EXISTS erp_warehouses (
+        id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, address TEXT,
+        active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      -- Bins / locations. kind = what may be stored there (status colour), zone = temperature zone (OPS-004).
+      CREATE TABLE IF NOT EXISTS erp_locations (
+        id TEXT PRIMARY KEY, warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id),
+        code TEXT NOT NULL, kind TEXT NOT NULL, zone TEXT NOT NULL, hazmat INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1, notes TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (warehouse_id, code)
+      );
+
+      -- Warehouse data for a CRM product (the product itself stays in the CRM).
+      CREATE TABLE IF NOT EXISTS erp_items (
+        product_id TEXT PRIMARY KEY REFERENCES products(id),
+        gtin TEXT UNIQUE, zone TEXT, lot_controlled INTEGER NOT NULL DEFAULT 1, serial_controlled INTEGER NOT NULL DEFAULT 0,
+        min_shelf_life_days INTEGER, reorder_point REAL, reorder_qty REAL, preferred_supplier_id TEXT,
+        country_of_origin TEXT, hazmat INTEGER NOT NULL DEFAULT 0, units_per_case REAL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')), updated_by TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS erp_lots (
+        id TEXT PRIMARY KEY, product_id TEXT NOT NULL REFERENCES products(id), lot TEXT NOT NULL,
+        expiry TEXT, mfg_date TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (product_id, lot)
+      );
+
+      -- Goods receipts (FRM/OPS/007 Goods Receipt Report).
+      CREATE TABLE IF NOT EXISTS erp_receipts (
+        id TEXT PRIMARY KEY, number TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'Draft',
+        warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id), po_id TEXT, supplier_id TEXT,
+        receipt_date TEXT NOT NULL DEFAULT (date('now')),
+        shipper TEXT, carrier TEXT, awb TEXT, seal_no TEXT,
+        logger TEXT, logger_result TEXT, vehicle_ok TEXT, vehicle_note TEXT, stock_type TEXT NOT NULL DEFAULT 'New',
+        address_ok INTEGER, asl_ok INTEGER, coa_attached INTEGER, t3_attached INTEGER, po_on_dn INTEGER, damage INTEGER,
+        kit_range TEXT, seq_range TEXT, remarks TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        received_by TEXT, received_at TEXT, qa_by TEXT, qa_at TEXT, qa_note TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_receipts_po ON erp_receipts(po_id);
+
+      CREATE TABLE IF NOT EXISTS erp_receipt_lines (
+        id TEXT PRIMARY KEY, receipt_id TEXT NOT NULL REFERENCES erp_receipts(id) ON DELETE CASCADE,
+        po_item_id TEXT, product_id TEXT NOT NULL, lot_id TEXT REFERENCES erp_lots(id),
+        qty REAL NOT NULL, unit_cost REAL, currency TEXT, expiry_ok INTEGER, location_id TEXT REFERENCES erp_locations(id),
+        serials TEXT, decision TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_receipt_lines_receipt ON erp_receipt_lines(receipt_id);
+      CREATE INDEX IF NOT EXISTS idx_erp_receipt_lines_po_item ON erp_receipt_lines(po_item_id);
+
+      -- Stock on hand. One row per product + lot + location + status + receipt (cost layer, for FIFO value).
+      CREATE TABLE IF NOT EXISTS erp_stock (
+        id TEXT PRIMARY KEY, product_id TEXT NOT NULL, lot_id TEXT REFERENCES erp_lots(id),
+        location_id TEXT NOT NULL REFERENCES erp_locations(id), status TEXT NOT NULL,
+        qty REAL NOT NULL, unit_cost REAL, currency TEXT, received_at TEXT NOT NULL, receipt_line_id TEXT,
+        CHECK (qty >= 0)
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_stock_product ON erp_stock(product_id, status);
+      CREATE INDEX IF NOT EXISTS idx_erp_stock_location ON erp_stock(location_id);
+
+      -- Every stock movement (the inventory ledger). Never updated or deleted.
+      CREATE TABLE IF NOT EXISTS erp_movements (
+        id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')), user_id TEXT NOT NULL,
+        type TEXT NOT NULL, product_id TEXT NOT NULL, lot_id TEXT,
+        from_location_id TEXT, to_location_id TEXT, from_status TEXT, to_status TEXT,
+        qty REAL NOT NULL, unit_cost REAL, ref_type TEXT, ref_id TEXT, ref_number TEXT, reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_movements_product ON erp_movements(product_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_erp_movements_ref ON erp_movements(ref_type, ref_id);
+      CREATE TRIGGER IF NOT EXISTS erp_movements_no_update BEFORE UPDATE ON erp_movements
+        BEGIN SELECT RAISE(ABORT, 'Stock movements cannot be changed.'); END;
+      CREATE TRIGGER IF NOT EXISTS erp_movements_no_delete BEFORE DELETE ON erp_movements
+        BEGIN SELECT RAISE(ABORT, 'Stock movements cannot be deleted.'); END;
+
+      -- Stock adjustments with reason, reference and approval above the set value.
+      CREATE TABLE IF NOT EXISTS erp_adjustments (
+        id TEXT PRIMARY KEY, number TEXT UNIQUE, stock_id TEXT NOT NULL REFERENCES erp_stock(id),
+        product_id TEXT NOT NULL, lot_id TEXT, location_id TEXT NOT NULL,
+        qty_before REAL NOT NULL, qty_after REAL NOT NULL, value REAL, reason TEXT NOT NULL, reference TEXT,
+        status TEXT NOT NULL, requested_by TEXT NOT NULL, requested_at TEXT NOT NULL DEFAULT (datetime('now')),
+        decided_by TEXT, decided_at TEXT, decision_note TEXT
+      );
+
+      -- Electronic signatures (OPS-023): who, meaning, when, and a hash of what was signed.
+      CREATE TABLE IF NOT EXISTS erp_signatures (
+        id TEXT PRIMARY KEY, entity TEXT NOT NULL, entity_id TEXT NOT NULL, user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL, meaning TEXT NOT NULL, signed_at TEXT NOT NULL DEFAULT (datetime('now')),
+        record_hash TEXT NOT NULL, note TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_signatures_entity ON erp_signatures(entity, entity_id);
+      CREATE TRIGGER IF NOT EXISTS erp_signatures_no_update BEFORE UPDATE ON erp_signatures
+        BEGIN SELECT RAISE(ABORT, 'Signatures cannot be changed.'); END;
+      CREATE TRIGGER IF NOT EXISTS erp_signatures_no_delete BEFORE DELETE ON erp_signatures
+        BEGIN SELECT RAISE(ABORT, 'Signatures cannot be deleted.'); END;
+
+      -- Files (CoA, photos, logger data, T3, signed scans). Stored on disk under ERP_FILES_DIR.
+      CREATE TABLE IF NOT EXISTS erp_files (
+        id TEXT PRIMARY KEY, entity TEXT NOT NULL, entity_id TEXT NOT NULL, kind TEXT NOT NULL,
+        filename TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, path TEXT NOT NULL,
+        uploaded_by TEXT NOT NULL, uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_files_entity ON erp_files(entity, entity_id);
+
+      INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('receipt', 'GRN-'), ('adjustment', 'ADJ-');
+      INSERT OR IGNORE INTO erp_settings(key, value) VALUES ('adjust_approval_limit', '500'), ('default_min_shelf_life_days', '180');
+    `);
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

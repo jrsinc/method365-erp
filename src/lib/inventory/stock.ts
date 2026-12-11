@@ -1,0 +1,162 @@
+import "server-only";
+import { all, get, newId, run } from "../db";
+import { LOCATION_KINDS, zonesFor, zoneFromTempRequirement, type LocationKind, type StockStatus } from "./constants";
+
+/** Stock operations. Every change writes a row to erp_movements (the ledger). Call inside tx(). */
+
+export class StockError extends Error {}
+
+export type Location = {
+  id: string; warehouse_id: string; code: string; kind: LocationKind; zone: string; hazmat: number; active: number; notes: string | null;
+  warehouse_code?: string; warehouse_name?: string;
+};
+export type StockRow = {
+  id: string; product_id: string; lot_id: string | null; location_id: string; status: StockStatus; qty: number;
+  unit_cost: number | null; currency: string | null; received_at: string; receipt_line_id: string | null;
+};
+
+export const getLocation = (id: string) =>
+  get<Location>(
+    `SELECT l.*, w.code AS warehouse_code, w.name AS warehouse_name FROM erp_locations l JOIN erp_warehouses w ON w.id = l.warehouse_id WHERE l.id = ?`,
+    id,
+  ) ?? null;
+
+export function listLocations(opts: { warehouseId?: string; activeOnly?: boolean } = {}) {
+  return all<Location>(
+    `SELECT l.*, w.code AS warehouse_code, w.name AS warehouse_name FROM erp_locations l JOIN erp_warehouses w ON w.id = l.warehouse_id
+      WHERE (? IS NULL OR l.warehouse_id = ?) AND (? = 0 OR (l.active = 1 AND w.active = 1))
+      ORDER BY w.code, l.code`,
+    opts.warehouseId ?? null, opts.warehouseId ?? null, opts.activeOnly ? 1 : 0,
+  );
+}
+
+/** The item's storage zone: set on the ERP item, else guessed from the CRM product's temperature requirement. */
+export function itemZone(productId: string): string | null {
+  const r = get<{ zone: string | null; temp: string | null }>(
+    "SELECT i.zone, p.temp_requirement AS temp FROM products p LEFT JOIN erp_items i ON i.product_id = p.id WHERE p.id = ?",
+    productId,
+  );
+  return r?.zone ?? zoneFromTempRequirement(r?.temp) ?? null;
+}
+const itemHazmat = (productId: string) => !!get<{ hazmat: number }>("SELECT hazmat FROM erp_items WHERE product_id = ?", productId)?.hazmat;
+
+/**
+ * Putaway rules (R8, OPS-004 5.9.8): bin colour vs status, temperature zone, hazmat, and two shipments never share a bin.
+ * `receiptId` is the shipment the stock came in with. Returns the reason it's not allowed, or null.
+ */
+export function putawayProblem(productId: string, loc: Location | null, status: StockStatus, receiptId?: string | null): string | null {
+  if (!loc) return "Choose a location.";
+  if (!loc.active) return `Location ${loc.code} is not in use.`;
+  const holds = LOCATION_KINDS[loc.kind]?.holds as readonly string[] | undefined;
+  if (!holds?.includes(status)) return `${loc.code} is a ${loc.kind} (${LOCATION_KINDS[loc.kind]?.colour}) location: it can't hold ${status} stock.`;
+  const zone = itemZone(productId);
+  if (!zone) return "This item has no storage zone yet. Set it on the item (Items) before putting it away.";
+  if (!zonesFor(zone).includes(loc.zone)) return `Wrong temperature zone: the item needs ${zone}, ${loc.code} is ${loc.zone}.`;
+  if (itemHazmat(productId) && !loc.hazmat) return `This item is hazardous: use a hazmat location.`;
+  if (!itemHazmat(productId) && loc.hazmat) return `${loc.code} is a hazmat location: only hazardous items go there.`;
+  if (receiptId) {
+    const other = get<{ number: string | null }>(
+      `SELECT r.number FROM erp_stock s JOIN erp_receipt_lines rl ON rl.id = s.receipt_line_id JOIN erp_receipts r ON r.id = rl.receipt_id
+        WHERE s.location_id = ? AND rl.receipt_id <> ? LIMIT 1`, loc.id, receiptId);
+    if (other) return `${loc.code} already holds another shipment (${other.number ?? "another receipt"}). Two shipments must not share a bin.`;
+  }
+  return null;
+}
+
+/** The receipt (shipment) a stock row came in with. */
+export const receiptOfStock = (stockId: string) =>
+  get<{ receipt_id: string }>("SELECT rl.receipt_id FROM erp_stock s JOIN erp_receipt_lines rl ON rl.id = s.receipt_line_id WHERE s.id = ?", stockId)?.receipt_id ?? null;
+
+/** Locations an item may go to with that status, best first (same warehouse first). */
+export function suggestLocations(productId: string, status: StockStatus, warehouseId?: string | null, receiptId?: string | null) {
+  return listLocations({ activeOnly: true })
+    .filter((l) => !putawayProblem(productId, l, status, receiptId))
+    .sort((a, b) => Number(b.warehouse_id === warehouseId) - Number(a.warehouse_id === warehouseId) || a.code.localeCompare(b.code));
+}
+
+type Ref = { ref_type: string; ref_id: string; ref_number?: string | null; reason?: string | null };
+
+function movement(userId: string, type: string, s: { product_id: string; lot_id: string | null; unit_cost: number | null },
+  from: { loc: string | null; status: string | null }, to: { loc: string | null; status: string | null }, qty: number, ref: Ref) {
+  run(
+    `INSERT INTO erp_movements(id, user_id, type, product_id, lot_id, from_location_id, to_location_id, from_status, to_status, qty, unit_cost, ref_type, ref_id, ref_number, reason)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    newId(), userId, type, s.product_id, s.lot_id, from.loc, to.loc, from.status, to.status, qty, s.unit_cost, ref.ref_type, ref.ref_id, ref.ref_number ?? null, ref.reason ?? null,
+  );
+}
+
+/** New stock from a receipt (always Quarantine, rule R2). */
+export function receiveStock(userId: string, p: {
+  product_id: string; lot_id: string | null; location_id: string; qty: number; unit_cost: number | null; currency: string | null; receipt_line_id: string;
+}, ref: Ref) {
+  if (!(p.qty > 0)) throw new StockError("Quantity must be more than 0.");
+  const receiptId = get<{ receipt_id: string }>("SELECT receipt_id FROM erp_receipt_lines WHERE id = ?", p.receipt_line_id)?.receipt_id ?? null;
+  const problem = putawayProblem(p.product_id, getLocation(p.location_id), "Quarantine", receiptId);
+  if (problem) throw new StockError(problem);
+  const id = newId();
+  run(
+    "INSERT INTO erp_stock(id, product_id, lot_id, location_id, status, qty, unit_cost, currency, received_at, receipt_line_id) VALUES (?,?,?,?,?,?,?,?,datetime('now'),?)",
+    id, p.product_id, p.lot_id, p.location_id, "Quarantine", p.qty, p.unit_cost, p.currency, p.receipt_line_id,
+  );
+  movement(userId, "receive", p, { loc: null, status: null }, { loc: p.location_id, status: "Quarantine" }, p.qty, ref);
+  return id;
+}
+
+export const getStock = (id: string) => get<StockRow>("SELECT * FROM erp_stock WHERE id = ?", id) ?? null;
+
+/**
+ * Move some or all of a stock row to another location and/or status. Splits the row when moving part of it and
+ * merges into an identical row (same product, lot, location, status and receipt) at the target.
+ */
+export function moveStock(userId: string, stockId: string, qty: number, toLocationId: string, toStatus: StockStatus, type: string, ref: Ref) {
+  const s = getStock(stockId);
+  if (!s) throw new StockError("That stock no longer exists.");
+  if (!(qty > 0) || qty > s.qty) throw new StockError(`Quantity must be between 1 and ${s.qty}.`);
+  if (toLocationId === s.location_id && toStatus === s.status) throw new StockError("Nothing to change: same location and status.");
+  const problem = putawayProblem(s.product_id, getLocation(toLocationId), toStatus, receiptOfStock(s.id));
+  if (problem) throw new StockError(problem);
+
+  const target = get<{ id: string }>(
+    `SELECT id FROM erp_stock WHERE product_id = ? AND lot_id IS ? AND location_id = ? AND status = ? AND receipt_line_id IS ? AND unit_cost IS ? AND id <> ?`,
+    s.product_id, s.lot_id, toLocationId, toStatus, s.receipt_line_id, s.unit_cost, s.id,
+  );
+  if (qty === s.qty && !target) {
+    run("UPDATE erp_stock SET location_id = ?, status = ? WHERE id = ?", toLocationId, toStatus, s.id);
+  } else {
+    run("UPDATE erp_stock SET qty = qty - ? WHERE id = ?", qty, s.id);
+    if (target) run("UPDATE erp_stock SET qty = qty + ? WHERE id = ?", qty, target.id);
+    else run(
+      "INSERT INTO erp_stock(id, product_id, lot_id, location_id, status, qty, unit_cost, currency, received_at, receipt_line_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      newId(), s.product_id, s.lot_id, toLocationId, toStatus, qty, s.unit_cost, s.currency, s.received_at, s.receipt_line_id,
+    );
+    run("DELETE FROM erp_stock WHERE id = ? AND qty = 0", s.id);
+  }
+  movement(userId, type, s, { loc: s.location_id, status: s.status }, { loc: toLocationId, status: toStatus }, qty, ref);
+}
+
+/** Set a stock row to a new quantity (adjustment). */
+export function setStockQty(userId: string, stockId: string, newQty: number, ref: Ref) {
+  const s = getStock(stockId);
+  if (!s) throw new StockError("That stock no longer exists.");
+  if (!(newQty >= 0)) throw new StockError("Quantity can't be negative.");
+  const delta = newQty - s.qty;
+  if (delta === 0) throw new StockError("The quantity is unchanged.");
+  if (newQty === 0) run("DELETE FROM erp_stock WHERE id = ?", s.id);
+  else run("UPDATE erp_stock SET qty = ? WHERE id = ?", newQty, s.id);
+  movement(userId, "adjust", s, { loc: s.location_id, status: s.status }, { loc: s.location_id, status: s.status }, delta, ref);
+}
+
+/** Find or create the lot record for a product. */
+export function lotId(productId: string, lot: string, expiry: string | null, mfgDate: string | null): string {
+  const existing = get<{ id: string; expiry: string | null }>("SELECT id, expiry FROM erp_lots WHERE product_id = ? AND lot = ?", productId, lot);
+  if (existing) {
+    if (existing.expiry && expiry && existing.expiry !== expiry) {
+      throw new StockError(`Lot ${lot} is already recorded with expiry ${existing.expiry}, not ${expiry}. Check the label; QA must review a mismatch.`);
+    }
+    if (!existing.expiry && expiry) run("UPDATE erp_lots SET expiry = ? WHERE id = ?", expiry, existing.id);
+    return existing.id;
+  }
+  const id = newId();
+  run("INSERT INTO erp_lots(id, product_id, lot, expiry, mfg_date) VALUES (?,?,?,?,?)", id, productId, lot, expiry, mfgDate);
+  return id;
+}

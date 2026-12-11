@@ -1,0 +1,48 @@
+import "server-only";
+import bcrypt from "bcryptjs";
+import crypto from "node:crypto";
+import { get, newId, run } from "./db";
+import { audit } from "./audit";
+import type { SessionUser } from "./auth/session";
+
+/**
+ * Electronic signature (OPS-023 / Part 11): the signer types their own password at the moment of signing, and the
+ * signature records the meaning, full name, date-time and a hash of the record as signed.
+ * Signatures can't be changed or deleted (database triggers).
+ */
+export const MEANINGS = {
+  received: "Received and checked by",
+  qa_approved: "Approved by (QA)",
+  qa_rejected: "Rejected by (QA)",
+  adjust_requested: "Adjustment performed by",
+  adjust_approved: "Adjustment approved by",
+  adjust_rejected: "Adjustment rejected by",
+  hold: "Placed on hold by (QA)",
+  release_hold: "Released from hold by (QA)",
+} as const;
+export type Meaning = keyof typeof MEANINGS;
+
+export async function passwordOk(user: SessionUser, pw: unknown) {
+  const s = typeof pw === "string" ? pw : "";
+  if (!s) return false;
+  const hash = get<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ? AND active = 1", user.id)?.password_hash;
+  return !!hash && (await bcrypt.compare(s, hash));
+}
+
+export const recordHash = (data: unknown) => crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
+
+/** Checks the password; on failure audits and returns false. On success the caller signs with sign() inside its tx. */
+export async function verifySigner(user: SessionUser, pw: unknown, entity: string, entityId: string) {
+  if (await passwordOk(user, pw)) return true;
+  await audit(user, "erp.esign.failed", entity, entityId, { reason: "password check failed" });
+  return false;
+}
+
+export function sign(user: SessionUser, entity: string, entityId: string, meaning: Meaning, data: unknown, note?: string | null) {
+  run(
+    "INSERT INTO erp_signatures(id, entity, entity_id, user_id, user_name, meaning, record_hash, note) VALUES (?,?,?,?,?,?,?,?)",
+    newId(), entity, entityId, user.id, user.name, MEANINGS[meaning], recordHash(data), note ?? null,
+  );
+}
+
+export type Signature = { user_id: string; user_name: string; meaning: string; signed_at: string; note: string | null };

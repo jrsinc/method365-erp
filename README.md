@@ -36,7 +36,13 @@ npm run build
 
 `node scripts/make-icons.mjs` regenerates the app icons in `public/icons`.
 
+Step-by-step local testing with test data and test barcodes: [docs/LOCAL-TESTING.md](docs/LOCAL-TESTING.md).
+
 ## Status
 
-Step 1 (this version): app shell, sign-in handoff, permissions, installable app, deployment. The Receive, Stock, Ship,
-Quality, Reports and Settings screens are placeholders until step 2 (inventory).
+- Step 1: app shell, sign-in handoff, permissions, installable app, deployment.
+- Step 2 (inventory core): warehouses and colour-coded bins, item master (GTIN, zone, shelf life, reorder),
+  receiving against CRM POs with GS1 barcode / camera scan, quarantine-first stock, QA release with e-signature and
+  four-eyes rule, FRM/OPS/007 Goods Receipt Report and WH/LBL/001-02 bin label printing, moves, hold/release,
+  adjustments with approval, file attachments, reports with CSV export.
+- Next: Ship (pick, QA second check, FRM/OPS/019), cycle counts, temperature monitoring, recalls.

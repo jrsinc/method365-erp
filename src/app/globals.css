@@ -43,3 +43,18 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .no-print { display: none !important; }
   body { background: white; }
 }
+
+/* ---------- Printed SOP forms ---------- */
+.print-root { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; color: #000; }
+.print-root table.form { width: 100%; border-collapse: collapse; }
+.print-root table.form td, .print-root table.form th { border: 1px solid #000; padding: 4px 6px; vertical-align: top; }
+.print-root table.form th { background: #e6e6e6; text-align: left; font-weight: 700; }
+.print-root .lbl { font-weight: 700; font-size: 8.5pt; text-transform: uppercase; width: 28%; }
+.print-root .box { display: inline-block; width: 11px; height: 11px; border: 1px solid #000; margin: 0 3px -1px 8px; text-align: center; line-height: 9px; font-size: 9pt; }
+.print-root .sheet { width: 190mm; margin: 0 auto; padding: 8mm 0; }
+@page { size: A4; margin: 12mm 10mm 16mm;
+  @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt Arial, sans-serif; }
+}
+@page label { size: 100mm 60mm; margin: 3mm; @bottom-left { content: none; } @bottom-right { content: none; } }
+.label-page { page: label; }
+@media screen { .print-root { background: #f0f0f0; min-height: 100vh; } .print-root .sheet { background: #fff; padding: 10mm; margin: 12px auto; box-shadow: 0 1px 6px rgba(0,0,0,.2); } }

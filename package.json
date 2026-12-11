@@ -7,10 +7,14 @@
     "build": "next build",
     "start": "next start -p 3002",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "seed:test": "node --env-file=.env.local scripts/seed-test-data.mjs"
   },
   "dependencies": {
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
     "bcryptjs": "^3.0.3",
+    "bwip-js": "^4.11.4",
     "next": "16.4.5",
     "react": "19.3.0",
     "react-dom": "19.3.0"
