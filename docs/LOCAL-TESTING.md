@@ -107,7 +107,7 @@ BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another p
 * **Serials are optional**: scan each pack to record its serial (never more than the quantity, never twice).
 * **Search**: matching POs drop down while typing; Enter / Search shows the full list.
 * **No PO?** Use **Receive without PO** (supplier and PO can be unknown). Choose who to tell; that person and the
-  people ticked in **Settings → Receiving notifications** get a notice in the CRM bell (no email). Link the PO on the
+  people ticked in **Settings → Receiving notifications** get a notice in the ERP bell (🔔, top right, checked every minute) and in the CRM bell (no email). Link the PO on the
   receipt later, even after posting: lines are matched by product and the PO status follows.
 * Test pack data (real Vijoice labels): GTIN 00300781028843, lot A0HVDF, expiry 2028-10-31, serials 10015596448902,
   10015574389907, 10015592282609, 10016334425163. The test EPCIS file in `m365-testdata` lists these four.

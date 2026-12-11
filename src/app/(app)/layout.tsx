@@ -2,12 +2,15 @@ import { requireUser, can } from "@/lib/auth/dal";
 import { roleLabel } from "@/lib/roles";
 import { NAV } from "@/lib/nav";
 import { SideNav, BottomNav } from "@/components/nav-links";
+import { Bell } from "@/components/bell";
+import { erpNotices } from "@/lib/notify";
 
 export const dynamic = "force-dynamic";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
   const items = NAV.filter((n) => can(user, n.perm)).map(({ href, label, icon }) => ({ href, label, icon }));
+  const notices = erpNotices(user.id).map(({ id, title, path, read, created_at }) => ({ id, title, path, read: !!read, at: created_at }));
   const crm = process.env.CRM_URL?.replace(/\/+$/, "");
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
@@ -26,6 +29,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <header className="no-print sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-surface/95 px-4 py-2 backdrop-blur pt-[max(0.5rem,env(safe-area-inset-top))]">
           <p className="text-base font-semibold md:hidden">Method365 ERP</p>
           <div className="ml-auto flex items-center gap-3">
+            <Bell initial={notices} />
             <div className="hidden text-right leading-tight sm:block">
               <p className="text-sm font-medium">{user.name}</p>
               <p className="text-xs text-ink-3">{roleLabel(user.role)}</p>

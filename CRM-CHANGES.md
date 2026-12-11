@@ -55,7 +55,7 @@ The ERP creates only its own `erp_*` tables (`erp_meta`, `erp_sessions`), never 
 | `sessions` | Deletes the one CRM session its own session came from. | "Sign out" in the ERP, so a shared warehouse tablet is fully signed out. |
 | `audit_log` | Appends `erp.*` rows (`erp.login`, `erp.login.failed`, `erp.login.denied`, `erp.logout`, later inventory actions). | Always. The table stays append-only. |
 | `purchase_orders` | `status` → Partially received / Received. Received quantities are kept in the ERP's own receipt lines. | Posting a goods receipt (step 2). |
-| `notifications` | Inserts bell notices (`user_id`, `title`, `href` = an ERP link). No email is sent by the ERP. | Goods received without a PO, a PO linked to a receipt, a receipt posted (people chosen in ERP Settings and on the receipt). |
+| `notifications` | Inserts bell notices (`user_id`, `title`, `href` = an ERP link) and shows them in its own bell; sets `read = 1` on those rows when the user opens the ERP bell. No email is sent by the ERP. | Goods received without a PO, a PO linked to a receipt, a receipt posted (people chosen in ERP Settings and on the receipt). |
 | `sales_orders` | `status` → Partially shipped / Shipped (only from Confirmed or Partially shipped). Shipped quantities are kept in the ERP's own picks. | Signing "Shipped" on a shipment (step 3). |
 
 The ERP reads `users`, `roles`, `sessions`, `settings` and the order/product tables.

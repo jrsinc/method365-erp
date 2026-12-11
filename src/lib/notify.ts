@@ -31,3 +31,33 @@ export function notifyPeople(ids: (string | null | undefined)[], title: string, 
   }
   return n;
 }
+
+export type Notice = { id: number; title: string; href: string | null; read: number; created_at: string };
+
+/** Turns a stored ERP link back into a path on this site (null when it isn't an ERP link). */
+export function erpPath(href: string | null): string | null {
+  if (!href) return null;
+  const base = (process.env.ERP_PUBLIC_URL ?? "").replace(/\/+$/, "");
+  if (base && href.startsWith(base + "/")) return href.slice(base.length);
+  try {
+    const u = new URL(href);
+    return /^\/(receive|ship|stock|quality|items)\b/.test(u.pathname) ? u.pathname + u.search : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The user's ERP notices (the ones the ERP put in the shared bell), newest first. */
+export function erpNotices(userId: string, limit = 20): (Notice & { path: string })[] {
+  return all<Notice>("SELECT id, title, href, read, created_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 200", userId)
+    .map((n) => ({ ...n, path: erpPath(n.href) }))
+    .filter((n): n is Notice & { path: string } => !!n.path)
+    .slice(0, limit);
+}
+
+/** Marks the user's ERP notices read (also in the CRM bell, as they are the same rows). */
+export function markErpNoticesRead(userId: string) {
+  const ids = erpNotices(userId, 200).filter((n) => !n.read).map((n) => n.id);
+  if (ids.length) run(`UPDATE notifications SET read = 1 WHERE user_id = ? AND id IN (${ids.map(() => "?").join(",")})`, userId, ...ids);
+  return ids.length;
+}
