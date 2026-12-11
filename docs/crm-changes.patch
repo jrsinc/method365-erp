@@ -1,0 +1,277 @@
+diff --git a/.env.example b/.env.example
+index 995b572..6236a5b 100644
+--- a/.env.example
++++ b/.env.example
+@@ -56,3 +56,7 @@ BACKUP_COPY_DIR=
+ # Product lookup (Product Master "Look up"). Optional: a free openFDA API key raises the daily limit
+ # (without one: about 1,000 lookups a day). Get one at https://open.fda.gov/apis/authentication/
+ OPENFDA_API_KEY=
++
++# ERP (erp.method365sign.com): the address the ERP sign-in handoff sends people back to.
++# Leave empty if the ERP is not used.
++ERP_PUBLIC_URL=
+diff --git a/src/app/(app)/access/page.tsx b/src/app/(app)/access/page.tsx
+index a12f6ca..f21f636 100644
+--- a/src/app/(app)/access/page.tsx
++++ b/src/app/(app)/access/page.tsx
+@@ -6,7 +6,7 @@ import { getRoles, roleReturnTo, MODULES, MODULE_LEVELS, type ModuleLevel } from
+ import { deleteRole, saveRole, setUserRole } from "@/lib/actions/team";
+ import { str, type SP } from "@/lib/page-helpers";
+ import { Avatar, Badge, Button, Card, Input, Label, LinkButton, Notice, PageHeader, Select, Textarea, cx } from "@/components/ui";
+-import type { Permission } from "@/lib/config";
++import { ERP_PERMISSIONS, type Permission } from "@/lib/config";
+ 
+ export const metadata = { title: "Access roles" };
+ 
+@@ -20,6 +20,8 @@ const PERMS: [Permission, string, string][] = [
+   ["products.manage", "Product master and pricing", "Others can add products only as Pending Approval."],
+   ["admin", "Administration", "Users, roles, settings, audit log."],
+   ["hr.manage", "HR administration (HRM)", "See and manage every employee, leave request and attendance record. Others see their own and their team's."],
++  // ERP permissions, prefixed so they read as their own group.
++  ...ERP_PERMISSIONS.map(([p, l, h]) => [p, `ERP: ${l}`, h] as [Permission, string, string]),
+ ];
+ 
+ export default async function Access({ searchParams }: { searchParams: Promise<SP> }) {
+diff --git a/src/app/(app)/settings/page.tsx b/src/app/(app)/settings/page.tsx
+index 925ef38..dbb5f63 100644
+--- a/src/app/(app)/settings/page.tsx
++++ b/src/app/(app)/settings/page.tsx
+@@ -4,7 +4,7 @@ import Link from "@/components/link";
+ import { redirect } from "next/navigation";
+ import { revalidatePath } from "next/cache";
+ import { requireUser, can } from "@/lib/auth/dal";
+-import type { Permission } from "@/lib/config";
++import { ERP_PERMISSIONS, type ErpPermission, type Permission } from "@/lib/config";
+ import { getRoles, roleHas } from "@/lib/roles";
+ import { get, run } from "@/lib/db";
+ import { audit } from "@/lib/audit";
+@@ -29,6 +29,7 @@ const PERM_LABELS: Record<Permission, string> = {
+   "products.manage": "Product master and pricing",
+   admin: "Administration",
+   "hr.manage": "HR administration (HRM)",
++  ...(Object.fromEntries(ERP_PERMISSIONS.map(([p, l]) => [p, `ERP: ${l}`])) as Record<ErpPermission, string>),
+ };
+ 
+ async function savePreferences(fd: FormData) {
+diff --git a/src/app/erp/continue/page.tsx b/src/app/erp/continue/page.tsx
+new file mode 100644
+index 0000000..167a817
+--- /dev/null
++++ b/src/app/erp/continue/page.tsx
+@@ -0,0 +1,17 @@
++import { redirect } from "next/navigation";
++import { getSessionUser } from "@/lib/auth/session";
++import { ERP_STATE, erpPublicUrl, issueErpCode } from "@/lib/erp-handoff";
++
++export const dynamic = "force-dynamic";
++
++/**
++ * Where sign-in lands when it was started by the ERP. Sign-in is a Server Action, which can't follow a redirect to
++ * another site; a page can (the browser does a full navigation), so the code is issued here.
++ */
++export default async function ErpContinue({ searchParams }: { searchParams: Promise<{ state?: string }> }) {
++  const { state = "" } = await searchParams;
++  if (!erpPublicUrl() || !ERP_STATE.test(state)) redirect("/");
++  const user = await getSessionUser();
++  if (!user) redirect(`/erp/handoff?state=${state}`);
++  redirect(await issueErpCode(user, state));
++}
+diff --git a/src/app/erp/handoff/route.ts b/src/app/erp/handoff/route.ts
+new file mode 100644
+index 0000000..e79afc9
+--- /dev/null
++++ b/src/app/erp/handoff/route.ts
+@@ -0,0 +1,22 @@
++import { NextResponse, type NextRequest } from "next/server";
++import { getSessionUser } from "@/lib/auth/session";
++import { ERP_STATE, erpPublicUrl, issueErpCode, rememberErpHandoff } from "@/lib/erp-handoff";
++
++/** Entry point from the ERP (a normal browser navigation). See src/lib/erp-handoff.ts. */
++export async function GET(req: NextRequest) {
++  if (!erpPublicUrl()) return new NextResponse("The ERP is not set up on this server (ERP_PUBLIC_URL).", { status: 404 });
++  const state = req.nextUrl.searchParams.get("state") ?? "";
++  if (!ERP_STATE.test(state)) return new NextResponse("Invalid sign-in request.", { status: 400 });
++
++  const user = await getSessionUser();
++  if (!user || user.must_change_password) {
++    await rememberErpHandoff(state);
++    // Behind the tunnel the request host is localhost: use APP_URL when set (same as the Outlook add-in routes).
++    const site = (process.env.APP_URL ?? "").trim().replace(/\/+$/, "") || req.nextUrl.origin;
++    return NextResponse.redirect(`${site}${user ? "/" : "/login"}`, 303);
++  }
++  const res = NextResponse.redirect(await issueErpCode(user, state), 303);
++  res.headers.set("Cache-Control", "no-store");
++  res.headers.set("Referrer-Policy", "no-referrer");
++  return res;
++}
+diff --git a/src/lib/actions/team.ts b/src/lib/actions/team.ts
+index 3cbab67..b7e9090 100644
+--- a/src/lib/actions/team.ts
++++ b/src/lib/actions/team.ts
+@@ -11,7 +11,7 @@ import { getResource } from "../resources";
+ import { recalcQuote } from "../records";
+ import { canReview, getReview, managerChain, type Review } from "../reviews";
+ import { getRoles, invalidateRoles, MODULES, MODULE_LEVELS, type ModuleLevel, roleReturnTo } from "../roles";
+-import type { Permission } from "../config";
++import { ERP_PERMISSIONS, type Permission } from "../config";
+ import { notify } from "../notify";
+ 
+ const go = (path: string, msg: string): never => redirect(`${path}${path.includes("?") ? "&" : "?"}msg=${encodeURIComponent(msg)}`);
+@@ -133,7 +133,7 @@ export async function saveReportingLine(userId: string, fd: FormData) {
+ 
+ /* ---------------- access roles ---------------- */
+ 
+-const PERMS: Permission[] = ["records.read.all", "records.write", "records.assign", "bulk", "reports", "forms.manage", "products.manage", "admin", "hr.manage"];
++const PERMS: Permission[] = ["records.read.all", "records.write", "records.assign", "bulk", "reports", "forms.manage", "products.manage", "admin", "hr.manage", ...ERP_PERMISSIONS.map((p) => p[0])];
+ 
+ export async function saveRole(key: string | null, fd: FormData) {
+   const admin = await requireSuperAdmin();
+diff --git a/src/lib/auth/login.ts b/src/lib/auth/login.ts
+index 0e5a9c0..05244b8 100644
+--- a/src/lib/auth/login.ts
++++ b/src/lib/auth/login.ts
+@@ -83,13 +83,14 @@ async function sendOtp(c: Challenge, user: { email: string; name: string }) {
+   }
+ }
+ 
+-/** Where to go once signed in: the page that asked for sign-in (only the Outlook add-in's connect page), else the dashboard. */
++/** Where to go once signed in: the page that asked for sign-in (the Outlook add-in's connect page or the ERP handoff), else the dashboard. */
+ async function afterLogin() {
+   const jar = await cookies();
+   const next = jar.get("m365_after_login")?.value ?? "";
+   if (next) jar.delete("m365_after_login");
+   // Otherwise the portal used last (CRM or HRM).
+-  return next === "/addin/connect" ? next : PORTAL_HOME[readPortal(jar.get(PORTAL_COOKIE)?.value)];
++  if (next === "/addin/connect" || /^\/erp\/continue\?state=[\w-]{20,128}$/.test(next)) return next;
++  return PORTAL_HOME[readPortal(jar.get(PORTAL_COOKIE)?.value)];
+ }
+ 
+ export async function submitEmail(_: LoginState, form: FormData): Promise<LoginState> {
+diff --git a/src/lib/config.ts b/src/lib/config.ts
+index 5bc4973..dc01c8a 100644
+--- a/src/lib/config.ts
++++ b/src/lib/config.ts
+@@ -43,7 +43,29 @@ export type Permission =
+   | "forms.manage"
+   | "products.manage"
+   | "admin"
+-  | "hr.manage";
++  | "hr.manage"
++  // ERP (erp.method365sign.com). Keep identical to the ERP's src/lib/permissions.ts.
++  | ErpPermission;
++
++export const ERP_PERMISSIONS = [
++  ["erp.view", "Open the ERP", "See stock, receipts, shipments and reports. Needed for everything else below."],
++  ["erp.receive", "Receive goods", "Book receipts against purchase orders and returns, scan, print the Goods Receipt Report."],
++  ["erp.store", "Put away and move stock", "Put away, move between bins and warehouses, count stock."],
++  ["erp.ship", "Pick, pack and ship", "Pick lists, packing, shipping documents."],
++  ["erp.qa", "QA release and checks", "Release or reject quarantined stock, second checks, QA approvals on ERP records."],
++  ["erp.adjust", "Adjust stock", "Stock adjustments with a reason (above the set value they need approval)."],
++  ["erp.approve", "Approve adjustments", "Approve stock adjustments above the set value."],
++  ["erp.recall", "Recalls", "Put lots on recall hold, run recall and mock-recall reports."],
++  ["erp.quality", "Quality events", "Complaints, deviations, spills and other quality records."],
++  ["erp.facility", "Facility and equipment", "Cleaning, pest control, maintenance, calibration, security and continuity records."],
++  ["erp.unblinded", "See unblinded data", "Treatment-arm and randomisation data for blinded studies. Give to unblinded staff only."],
++  ["erp.settings", "ERP settings", "Warehouses, bins, units and other ERP set-up."],
++] as const;
++export type ErpPermission = (typeof ERP_PERMISSIONS)[number][0];
++
++/** Database schema version (PRAGMA user_version), stamped at the end of migrate(). The ERP refuses to run on any
++ *  other version. Raise it whenever a shared table changes, and release the matching ERP. */
++export const SCHEMA_VERSION = 1;
+ 
+ export const ROLE_PERMISSIONS: Record<Role, Permission[] | "*"> = {
+   SUPER_ADMIN: "*",
+diff --git a/src/lib/db.ts b/src/lib/db.ts
+index 0bad2c0..4051646 100644
+--- a/src/lib/db.ts
++++ b/src/lib/db.ts
+@@ -5,7 +5,7 @@ import path from "node:path";
+ import crypto from "node:crypto";
+ import { seed } from "./seed";
+ import { RESOURCES } from "./resources";
+-import { CREATED_BY_TABLES, ROLE_LABELS, ROLE_PERMISSIONS, SYSTEM_ADMIN_EMAIL } from "./config";
++import { CREATED_BY_TABLES, ROLE_LABELS, ROLE_PERMISSIONS, SCHEMA_VERSION, SYSTEM_ADMIN_EMAIL } from "./config";
+ 
+ const DB_PATH = process.env.DATABASE_PATH ?? path.join(process.cwd(), "data", "crm.db");
+ 
+@@ -955,6 +955,22 @@ function migrate(db: DatabaseSync) {
+       BEGIN SELECT RAISE(ABORT, 'Recorded changes cannot be altered.'); END;
+     CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity, entity_id);
+     CREATE INDEX IF NOT EXISTS idx_change_reviews_record ON change_reviews(entity, record_id);`);
++
++  // ERP sign-in handoff: one-time codes (stored as a hash, 60 seconds, single use) that the ERP exchanges for its own session.
++  db.exec(`
++    CREATE TABLE IF NOT EXISTS erp_handoff_codes (
++      code_hash TEXT PRIMARY KEY,
++      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
++      crm_session_hash TEXT NOT NULL,
++      state TEXT NOT NULL,
++      expires_at TEXT NOT NULL,
++      used_at TEXT,
++      created_at TEXT NOT NULL DEFAULT (datetime('now'))
++    );
++    CREATE INDEX IF NOT EXISTS idx_erp_handoff_expires ON erp_handoff_codes(expires_at);`);
++
++  // Last: stamp the schema version the ERP checks before it starts.
++  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+ }
+ 
+ export type Row = Record<string, unknown>;
+diff --git a/src/lib/erp-handoff.ts b/src/lib/erp-handoff.ts
+new file mode 100644
+index 0000000..cd63538
+--- /dev/null
++++ b/src/lib/erp-handoff.ts
+@@ -0,0 +1,38 @@
++import "server-only";
++import { cookies } from "next/headers";
++import { run } from "./db";
++import { SESSION_COOKIE, type SessionUser } from "./auth/session";
++import { randomToken, sha256 } from "./auth/crypto";
++import { audit } from "./audit";
++
++/**
++ * ERP sign-in handoff. The ERP sends the browser to /erp/handoff with a random `state`. Once the person is signed in
++ * to the CRM, they are sent back to the ERP's fixed address (ERP_PUBLIC_URL, never an address from the request) with
++ * a one-time code. The code is stored only as a hash, works once and expires after 60 seconds. The ERP checks the
++ * state, uses the code up and sets its own cookie on its own host: no cookie is shared across *.method365sign.com.
++ */
++export const ERP_STATE = /^[\w-]{20,128}$/;
++export const erpPublicUrl = () => process.env.ERP_PUBLIC_URL?.replace(/\/+$/, "") || null;
++
++/** Remember the handoff across the sign-in page (allowed in afterLogin()). */
++export async function rememberErpHandoff(state: string) {
++  (await cookies()).set("m365_after_login", `/erp/continue?state=${state}`, {
++    httpOnly: true, sameSite: "lax", path: "/", maxAge: 900,
++    secure: process.env.NODE_ENV === "production" && process.env.INSECURE_COOKIES !== "1",
++  });
++}
++
++/** Issues a one-time code for the signed-in user and returns the ERP callback URL to send the browser to. */
++export async function issueErpCode(user: SessionUser, state: string): Promise<string> {
++  const erp = erpPublicUrl();
++  const token = (await cookies()).get(SESSION_COOKIE)?.value;
++  if (!erp || !token) throw new Error("ERP handoff is not available.");
++  const code = randomToken();
++  run("DELETE FROM erp_handoff_codes WHERE expires_at <= datetime('now', '-1 day')");
++  run(
++    "INSERT INTO erp_handoff_codes(code_hash, user_id, crm_session_hash, state, expires_at) VALUES (?,?,?,?, datetime('now', '+60 seconds'))",
++    sha256(code), user.id, sha256(token), state,
++  );
++  await audit(user, "erp.handoff", "users", user.id, null);
++  return `${erp}/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
++}
+diff --git a/src/proxy.ts b/src/proxy.ts
+index ae2ca15..dc02bc5 100644
+--- a/src/proxy.ts
++++ b/src/proxy.ts
+@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
+ /** Optimistic check only: real authorization happens on the server for every page and action. */
+ // The company logo is public so the sign-in page and public web forms can show it.
+ // The Outlook add-in's panel files and services (the services check their own token).
+-const PUBLIC = [/^\/addin\/[\w.-]+\.(html|js|css|png)$/, /^\/api\/addin\//,/^\/login/, /^\/f\//, /^\/api\/forms\//, /^\/api\/branding\/logo$/, /^\/brand\//, /^\/(icon|apple-icon)(\.png)?$/, /^\/_next\//, /^\/favicon/];
++const PUBLIC = [/^\/addin\/[\w.-]+\.(html|js|css|png)$/, /^\/api\/addin\//,/^\/login/, /^\/erp\/handoff$/, /^\/f\//, /^\/api\/forms\//, /^\/api\/branding\/logo$/, /^\/brand\//, /^\/(icon|apple-icon)(\.png)?$/, /^\/_next\//, /^\/favicon/];
+ 
+ export function proxy(req: NextRequest) {
+   const { pathname } = req.nextUrl;

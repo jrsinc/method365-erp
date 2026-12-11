@@ -1,0 +1,14 @@
+import type { ErpPermission } from "./permissions";
+
+/** The ERP's own menu (no CRM menus). Items the user can't use are hidden. Icons are SVG path data (24×24). */
+export type NavItem = { href: string; label: string; perm: ErpPermission; icon: string };
+
+export const NAV: NavItem[] = [
+  { href: "/", label: "Home", perm: "erp.view", icon: "M3 11.5 12 4l9 7.5M5 10v10h5v-6h4v6h5V10" },
+  { href: "/receive", label: "Receive", perm: "erp.receive", icon: "M12 3v12m0 0-4-4m4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" },
+  { href: "/stock", label: "Stock", perm: "erp.view", icon: "M3 7.5 12 3l9 4.5v9L12 21l-9-4.5v-9ZM3 7.5l9 4.5 9-4.5M12 12v9" },
+  { href: "/ship", label: "Ship", perm: "erp.ship", icon: "M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19a2 2 0 1 0 0-.01M17 19a2 2 0 1 0 0-.01" },
+  { href: "/quality", label: "Quality", perm: "erp.qa", icon: "M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3Zm-3 9 2 2 4-4" },
+  { href: "/reports", label: "Reports", perm: "erp.view", icon: "M4 20V10m6 10V4m6 16v-7m4 7H3" },
+  { href: "/settings", label: "Settings", perm: "erp.settings", icon: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2-1.2L14.5 3h-5l-.4 2.6a7.5 7.5 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2 1.2l.4 2.6h5l.4-2.6a7.5 7.5 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z" },
+];
