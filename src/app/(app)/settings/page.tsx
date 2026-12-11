@@ -1,15 +1,18 @@
 import { requirePerm } from "@/lib/auth/dal";
 import { all } from "@/lib/db";
 import { getErpSettings } from "@/lib/erp-settings";
+import { activePeople, receivingWatchers } from "@/lib/notify";
 import { listLocations } from "@/lib/inventory/stock";
 import { LOCATION_KIND_NAMES, LOCATION_KINDS, ZONES } from "@/lib/inventory/constants";
-import { addLocations, saveErpSettings, saveWarehouse, updateLocation } from "@/lib/actions/settings";
+import { addLocations, saveErpSettings, saveReceivingWatchers, saveWarehouse, updateLocation } from "@/lib/actions/settings";
 import { Card, Empty, Field, Flash, KindBadge, PageHeader, Select, btnPrimary, btnSecondary, input, type SP } from "@/components/ui";
 
 export const metadata = { title: "Settings" };
 
 export default async function Settings({ searchParams }: { searchParams: Promise<SP> }) {
   await requirePerm("erp.settings");
+  const people = activePeople();
+  const watchers = receivingWatchers();
   const sp = await searchParams;
   const warehouses = all<{ id: string; code: string; name: string; address: string | null; active: number }>("SELECT * FROM erp_warehouses ORDER BY code");
   const locations = listLocations();
@@ -100,6 +103,17 @@ export default async function Settings({ searchParams }: { searchParams: Promise
             <input name="default_min_shelf_life_days" type="number" min={0} defaultValue={s.default_min_shelf_life_days} className={input} />
           </Field>
           <button className={btnPrimary}>Save rules</button>
+        </form>
+      </Card>
+      <Card title="Receiving notifications">
+        <form action={saveReceivingWatchers} className="space-y-3">
+          <p className="text-ink-2">These people are told in their CRM bell when goods arrive without a PO, when a PO is linked, and when any receipt is posted. The receiver can also pick one person per receipt.</p>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {people.map((p) => (
+              <label key={p.id} className="flex min-h-11 items-center gap-2"><input type="checkbox" name="user" value={p.id} defaultChecked={watchers.includes(p.id)} className="size-5" /> {p.name}</label>
+            ))}
+          </div>
+          <button className={btnPrimary}>Save</button>
         </form>
       </Card>
     </div>

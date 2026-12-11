@@ -63,7 +63,7 @@ export default async function PrintReceipt({ params }: { params: Promise<{ id: s
             <tbody>
               <tr><td className="lbl">Supplier name / details</td><td colSpan={3}>{r.supplier_name}{r.supplier_city || r.supplier_country ? `, ${[r.supplier_city, r.supplier_country].filter(Boolean).join(", ")}` : ""}</td></tr>
               <tr><td className="lbl">Shipper name / details</td><td colSpan={3}>{r.shipper}</td></tr>
-              <tr><td className="lbl">Carrier name</td><td>{r.carrier}</td><td className="lbl">Vendor PO#</td><td>{r.po_number}{r.supplier_ref ? ` (${r.supplier_ref})` : ""}</td></tr>
+              <tr><td className="lbl">Carrier name</td><td>{r.carrier}</td><td className="lbl">Vendor PO#</td><td>{r.po_number ?? "No PO (to be linked)"}{r.supplier_ref ? ` (${r.supplier_ref})` : ""}</td></tr>
               <tr><td className="lbl">AWB / waybill #</td><td>{r.awb}</td><td className="lbl">Data logger / TempTale</td>
                 <td><Box on={r.logger === "Yes"} />YES<Box on={r.logger === "No"} />NO<Box on={r.logger === "N/A"} />N/A{r.logger_result ? <div style={{ fontSize: "8pt" }}>{r.logger_result}</div> : null}</td></tr>
               <tr><td className="lbl">Storage condition</td><td>{l.zone || zoneFromTempRequirement(l.temp_requirement) || l.temp_requirement}</td><td className="lbl">Security seal (number if available)</td><td>{r.seal_no}</td></tr>

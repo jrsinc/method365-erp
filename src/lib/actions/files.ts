@@ -32,3 +32,24 @@ export async function uploadFile(fd: FormData) {
   revalidatePath(back);
   done(back, `Uploaded ${names.length === 1 ? names[0] : `${names.length} files`}.`);
 }
+
+/**
+ * Several photos at once from the phone (already turned into JPEG by the browser). Returns a result instead of
+ * redirecting, so the page can upload in batches and then refresh.
+ */
+export async function uploadPhotos(fd: FormData): Promise<{ ok: number; error?: string }> {
+  const user = await requireUser();
+  const entity = text(fd.get("entity"));
+  const entityId = text(fd.get("entity_id"));
+  const kind = text(fd.get("kind"), 40) || "Box photo";
+  if (!ENTITIES[entity]?.(user)) return { ok: 0, error: "You can't upload files here." };
+  const files = fd.getAll("file").filter((f): f is File => f instanceof File && f.size > 0).slice(0, 10);
+  let ok = 0;
+  for (const file of files) {
+    const saved = await saveFile(file, entity, entityId, kind, user.id);
+    if (typeof saved === "string") return { ok, error: `${file.name}: ${saved}` };
+    await audit(user, "erp.file.upload", entity, entityId, { file: saved.filename, kind, size: saved.size, sha256: saved.sha256 });
+    ok++;
+  }
+  return { ok };
+}

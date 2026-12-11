@@ -7,8 +7,10 @@ import { useEffect, useRef, useState } from "react";
  *  - the phone or tablet camera (button "Camera"), reading GS1 DataMatrix, GS1-128, QR, EAN/UPC.
  * Calls onScan with the raw text (GS1 group separators kept).
  */
-export function ScanInput({ onScan, placeholder = "Scan or type a barcode, then Enter", autoFocus = true }: {
+export function ScanInput({ onScan, placeholder = "Scan or type a barcode, then Enter", autoFocus = true, twoD = false }: {
   onScan: (code: string) => void; placeholder?: string; autoFocus?: boolean;
+  /** Camera reads only 2D / GS1-128 codes (DataMatrix carries lot, expiry and serial; the UPC on a pack doesn't). */
+  twoD?: boolean;
 }) {
   const [camera, setCamera] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,9 +25,9 @@ export function ScanInput({ onScan, placeholder = "Scan or type a barcode, then 
       try {
         const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([import("@zxing/browser"), import("@zxing/library")]);
         const hints = new Map();
-        hints.set(DecodeHintType.POSSIBLE_FORMATS, [
-          BarcodeFormat.DATA_MATRIX, BarcodeFormat.CODE_128, BarcodeFormat.QR_CODE, BarcodeFormat.EAN_13, BarcodeFormat.UPC_A, BarcodeFormat.EAN_8, BarcodeFormat.CODE_39,
-        ]);
+        hints.set(DecodeHintType.POSSIBLE_FORMATS, twoD
+          ? [BarcodeFormat.DATA_MATRIX, BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128]
+          : [BarcodeFormat.DATA_MATRIX, BarcodeFormat.CODE_128, BarcodeFormat.QR_CODE, BarcodeFormat.EAN_13, BarcodeFormat.UPC_A, BarcodeFormat.EAN_8, BarcodeFormat.CODE_39]);
         hints.set(DecodeHintType.TRY_HARDER, true);
         const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 150 });
         const controls = await reader.decodeFromConstraints(
@@ -49,7 +51,7 @@ export function ScanInput({ onScan, placeholder = "Scan or type a barcode, then 
       }
     })();
     return () => { cancelled = true; stop?.(); };
-  }, [camera, onScan]);
+  }, [camera, onScan, twoD]);
 
   return (
     <div>
@@ -63,6 +65,15 @@ export function ScanInput({ onScan, placeholder = "Scan or type a barcode, then 
           aria-label="Barcode"
           className="min-h-14 w-full rounded-xl border-2 border-accent/50 bg-surface px-4 font-mono text-lg outline-none focus:border-accent focus:ring-2 focus:ring-accent/30"
           onKeyDown={(e) => {
+            // Keyboard-wedge scanners send the GS1 group separator as Ctrl+] (or a raw GS key): keep it, so lot and
+            // serial can't run into the next field.
+            if (e.key === "\u001d" || (e.ctrlKey && (e.key === "]" || e.code === "BracketRight"))) {
+              e.preventDefault();
+              const el = e.currentTarget, at = el.selectionStart ?? el.value.length;
+              el.value = el.value.slice(0, at) + "\u001d" + el.value.slice(el.selectionEnd ?? at);
+              el.setSelectionRange(at + 1, at + 1);
+              return;
+            }
             if (e.key === "Enter") {
               e.preventDefault();
               const v = e.currentTarget.value;

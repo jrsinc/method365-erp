@@ -4,9 +4,12 @@ import { all } from "@/lib/db";
 import { openPos, openPoLinesFor, productsForCode, searchOpenPos } from "@/lib/crm";
 import { parseGs1 } from "@/lib/gs1";
 import { FindScan } from "./find-scan";
+import { PoSearch } from "./po-search";
+import { fdaLine, fdaLookup } from "@/lib/fda";
 import { listReceipts } from "@/lib/inventory/receipts";
 import { SUPPLIER_OK } from "@/lib/inventory/constants";
-import { startReceipt } from "@/lib/actions/receiving";
+import { startReceipt, startReceiptNoPo } from "@/lib/actions/receiving";
+import { activePeople } from "@/lib/notify";
 import { Card, Empty, Flash, PageHeader, Select, btnPrimary, fmtDate, fmtQty, type SP } from "@/components/ui";
 
 export const metadata = { title: "Receive" };
@@ -18,11 +21,33 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
   const scan = typeof sp.scan === "string" ? sp.scan.slice(0, 300) : "";
   const pos = q ? searchOpenPos(q) : openPos();
   const g = scan ? parseGs1(scan) : null;
-  const found = g ? productsForCode(g.gtin ?? null, g.gtin ? null : g.plain ?? null) : [];
+  const found = g ? productsForCode(g.gtin ?? null, g.gtin ? null : g.plain ?? null, g.nhrn ?? null) : [];
+  const fda = g && !found.length ? await fdaLookup(g) : null;
   const matches = openPoLinesFor(found.map((p) => p.id));
   const warehouses = all<{ id: string; code: string; name: string }>("SELECT id, code, name FROM erp_warehouses WHERE active = 1 ORDER BY code");
-  const drafts = listReceipts(["Draft"]);
+  const draftList = listReceipts(["Draft"]);
+  const suppliers = all<{ id: string; name: string }>(`SELECT id, name FROM suppliers WHERE status IN (${SUPPLIER_OK.map(() => "?").join(",")}) ORDER BY name`, ...SUPPLIER_OK);
+  const people = activePeople();
+  const waitingPo = all<{ id: string; number: string | null; status: string; receipt_date: string; supplier_name: string | null }>(
+    "SELECT r.id, r.number, r.status, r.receipt_date, s.name AS supplier_name FROM erp_receipts r LEFT JOIN suppliers s ON s.id = r.supplier_id WHERE r.po_id IS NULL AND r.status NOT IN ('Draft', 'QA rejected') ORDER BY r.created_at DESC LIMIT 30");
   const recent = listReceipts(["Awaiting QA", "QA approved", "QA rejected", "Partly approved"], 15);
+
+  const drafts = draftList.length > 0 && (
+
+        <Card title="Receipts in progress">
+          <ul className="grid gap-2">
+            {draftList.map((r) => (
+              <li key={r.id}>
+                <Link href={`/receive/${r.id}`} className="flex min-h-16 items-center gap-3 rounded-xl border-2 border-accent/40 bg-accent-soft/40 px-4 py-3">
+                  <span className="flex-1"><b>{r.po_number ?? "No PO yet"}</b> · {r.supplier_name ?? "supplier not set"} <span className="block text-sm text-ink-3">{r.lines} line(s), {fmtQty(r.qty)} units · started by {r.created_by_name}</span></span>
+                  <span className="font-semibold text-accent">Continue →</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      
+  );
 
   return (
     <div>
@@ -32,20 +57,17 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
       <Card title="Find the purchase order">
         <div className="space-y-3">
           <FindScan />
-          <form className="flex gap-2" role="search">
-            <input name="q" defaultValue={q} placeholder="Or search: PO #, supplier, vendor ref, product, NDC" className="min-h-12 flex-1 rounded-xl border border-line bg-surface px-3" />
-            <button className={btnPrimary}>Search</button>
-            {(q || scan) && <Link href="/receive" className="inline-flex min-h-12 items-center px-3 font-medium text-accent">Clear</Link>}
-          </form>
+          <PoSearch initial={q} warehouseId={warehouses.length === 1 ? warehouses[0].id : null} okStatuses={SUPPLIER_OK} />
+          {(q || scan) && <Link href="/receive" className="inline-flex min-h-10 items-center text-sm font-medium text-accent">Clear search</Link>}
         </div>
         {g && (
           <div className="mt-4 space-y-2">
             {found.length === 0 ? (
-              <p role="status" className="rounded-xl bg-danger-soft px-4 py-3 font-medium text-danger">{g.gtin ? `GTIN ${g.gtin}` : `“${scan}”`} doesn&apos;t match any product. Check the item is set up (Items), or receive by PO below.</p>
+              <p role="status" className="rounded-xl bg-danger-soft px-4 py-3 font-medium text-danger">{g.gtin ? `GTIN ${g.gtin}` : `“${scan}”`} doesn&apos;t match any product in the CRM yet.{fda ? <span className="mt-1 block font-normal text-ink">{fdaLine(fda)}</span> : null}<span className="mt-1 block text-sm font-normal">If it&apos;s on a PO under another code (comparator, foreign pack), open the PO below and scan it there: you can link the code to the product.</span></p>
             ) : (
               <p role="status" className="rounded-xl bg-good-soft px-4 py-3 font-medium text-good">
                 {found.map((p) => p.name).join(", ")}{g.lot ? ` · lot ${g.lot}` : ""}{g.expiry ? ` · exp ${g.expiry}` : ""}{g.serial ? ` · serial ${g.serial}` : ""}
-                <span className="block text-sm font-normal">{matches.length ? `On ${matches.length} open PO line(s). Choose the PO to receive against:` : "No open PO has this product left to receive. Don't receive it: set it aside and tell QA."}</span>
+                <span className="block text-sm font-normal">{matches.length ? `On ${matches.length} open PO line(s). Choose the PO to receive against:` : "No open PO has this product left to receive. Don't know the PO? Receive without a PO below and link it later."}</span>
               </p>
             )}
             {matches.length > 0 && warehouses.length > 0 && (
@@ -74,21 +96,7 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
         )}
       </Card>
 
-      {drafts.length > 0 && (
-        <Card title="Receipts in progress">
-          <ul className="grid gap-2">
-            {drafts.map((r) => (
-              <li key={r.id}>
-                <Link href={`/receive/${r.id}`} className="flex min-h-16 items-center gap-3 rounded-xl border-2 border-accent/40 bg-accent-soft/40 px-4 py-3">
-                  <span className="flex-1"><b>{r.po_number}</b> · {r.supplier_name} <span className="block text-sm text-ink-3">{r.lines} line(s), {fmtQty(r.qty)} units · started by {r.created_by_name}</span></span>
-                  <span className="font-semibold text-accent">Continue →</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-
+      {!q && drafts}
       <Card title={q ? `Purchase orders matching “${q}”` : "Purchase orders waiting for goods"}>
         {warehouses.length === 0 ? (
           <Empty>Set up a warehouse and bins in Settings first.</Empty>
@@ -121,6 +129,39 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
         )}
       </Card>
 
+      <Card title="No PO? Receive without a PO">
+        <p className="mb-3 text-ink-2">Receive the goods now (into Quarantine, as usual) and link the PO later. The person you choose is told at once in their CRM bell.</p>
+        {warehouses.length === 0 ? <Empty>Add a warehouse first (Settings).</Empty> : (
+          <form action={startReceiptNoPo} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:items-end">
+            {scan && <input type="hidden" name="code" value={scan} />}
+            {warehouses.length > 1 ? (
+              <label className="grid gap-1"><span className="font-medium">Warehouse</span><Select name="warehouse_id" options={warehouses.map((w) => ({ v: w.id, l: w.code }))} required /></label>
+            ) : <input type="hidden" name="warehouse_id" value={warehouses[0].id} />}
+            <label className="grid gap-1"><span className="font-medium">Supplier (if known)</span><Select name="supplier_id" options={suppliers.map((x) => ({ v: x.id, l: x.name }))} placeholder="Don't know yet" /></label>
+            <label className="grid gap-1"><span className="font-medium">Tell this person</span><Select name="notify_to" options={people.map((p) => ({ v: p.id, l: p.name }))} placeholder="Only the usual people (Settings)" /></label>
+            <button className={btnPrimary}>Receive without PO</button>
+          </form>
+        )}
+      </Card>
+
+      {waitingPo.length > 0 && (
+        <Card title="Received without a PO: link the PO">
+          <ul className="divide-y divide-line">
+            {waitingPo.map((r) => (
+              <li key={r.id}>
+                <Link href={`/receive/${r.id}`} className="flex min-h-14 items-center gap-3 py-2">
+                  <span className="w-36 font-mono font-semibold">{r.number}</span>
+                  <span className="flex-1 text-ink-2">{r.supplier_name ?? "Supplier not set"} · {fmtDate(r.receipt_date)}</span>
+                  <span className="text-sm font-semibold text-warn">Link PO →</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      {q && drafts}
+
       <Card title="Recent receipts">
         {recent.length === 0 ? <Empty>None yet.</Empty> : (
           <ul className="divide-y divide-line">
@@ -128,7 +169,7 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
               <li key={r.id}>
                 <Link href={`/receive/${r.id}`} className="flex min-h-14 items-center gap-3 py-2">
                   <span className="w-36 font-mono font-semibold">{r.number}</span>
-                  <span className="flex-1 text-ink-2">{r.po_number} · {r.supplier_name} · {fmtDate(r.receipt_date)}</span>
+                  <span className="flex-1 text-ink-2">{r.po_number ?? "No PO"} · {r.supplier_name} · {fmtDate(r.receipt_date)}</span>
                   <span className="text-sm font-semibold">{r.status}</span>
                 </Link>
               </li>

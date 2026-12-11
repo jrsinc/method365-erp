@@ -91,6 +91,27 @@ server (https), or open the ERP through a tunnel such as ngrok: set `ALLOWED_DEV
 Bins: Settings → Bins adds bins named BIN-zone-type-number (BIN-AMB-001 store, BIN-COLD-QRN-001 quarantine,
 BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another prefix.
 
+### Receiving: what changed (Dec 2026)
+
+* **Outside of the box first, only what you can see on the label**: carrier and "box damaged?" are the only required
+  fields, then **Box OK: open it**. Logger, CoA, DSCSA and EPCIS are in **Inside the box (if applicable)**; posting
+  needs only the carrier and the logger answer (and its number when there is one).
+* **Photos**: one **Add photos** button. Choose or take any number; they save by themselves (turned into JPEG on the
+  phone). **Open all photos as one PDF** gives one page per photo, headed with product name, NDC, PO, vendor ref, lot.
+* **Scanning**: the square 2D code fills product, lot, expiry and serial, even when the scanner drops the group
+  separator. A linear UPC only gives the product, so the page asks for the 2D code. Products are matched by GTIN, by
+  NDC in 10- or 11-digit form, or by a linked code.
+* **Codes that aren't US GTINs** (comparators, EU/UK packs, PZN, national numbers): scan, choose the line, and the code is
+  linked to that product for next time (audited `erp.item.code_linked`). Unknown US packs show what the FDA NDC
+  Directory says.
+* **Serials are optional**: scan each pack to record its serial (never more than the quantity, never twice).
+* **Search**: matching POs drop down while typing; Enter / Search shows the full list.
+* **No PO?** Use **Receive without PO** (supplier and PO can be unknown). Choose who to tell; that person and the
+  people ticked in **Settings → Receiving notifications** get a notice in the CRM bell (no email). Link the PO on the
+  receipt later, even after posting: lines are matched by product and the PO status follows.
+* Test pack data (real Vijoice labels): GTIN 00300781028843, lot A0HVDF, expiry 2028-10-31, serials 10015596448902,
+  10015574389907, 10015592282609, 10016334425163. The test EPCIS file in `m365-testdata` lists these four.
+
 ## 4. Start again from clean
 
 Stop both servers, make a new copy of the database (step 1.1), delete `data/files`, start again and run

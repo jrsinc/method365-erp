@@ -1,6 +1,7 @@
 import "server-only";
 import { all, get } from "./db";
 import { PO_OPEN } from "./inventory/constants";
+import { ndcMatches } from "./gs1";
 
 /** Read-only views of CRM records the ERP needs. The CRM owns these tables. */
 
@@ -97,16 +98,16 @@ export function searchOpenPos(q: string) {
   return openPos().filter((po) => ids.has(po.id));
 }
 
-/** Products a scanned code points at: by GTIN (ERP item), by the NDC inside a US GTIN, or by a plain NDC / material id. */
-export function productsForCode(gtin: string | null, plain: string | null) {
-  const ndc = gtin && gtin.startsWith("003") ? gtin.slice(3, 13) : plain ? plain.replace(/\D/g, "") : "";
-  return all<{ id: string; name: string; material_id: string | null }>(
-    `SELECT p.id, p.name, p.material_id FROM products p LEFT JOIN erp_items i ON i.product_id = p.id
-      WHERE (? <> '' AND i.gtin = ?)
-         OR (? <> '' AND p.material_id_type = 'NDC' AND REPLACE(REPLACE(p.material_id, '-', ''), ' ', '') = ?)
-         OR (? <> '' AND p.material_id = ?)`,
-    gtin ?? "", gtin ?? "", ndc, ndc, plain ?? "", plain ?? "",
-  );
+/** Products a scanned code points at: by GTIN (ERP item), by the NDC inside a US GTIN (10- or 11-digit NDC), or by a plain NDC / material id. */
+export function productsForCode(gtin: string | null, plain: string | null, nhrn: string | null = null) {
+  const codes = [gtin, plain, nhrn].filter(Boolean) as string[];
+  const byCode = codes.length ? all<{ id: string; name: string; material_id: string | null }>(
+    `SELECT DISTINCT p.id, p.name, p.material_id FROM products p LEFT JOIN erp_items i ON i.product_id = p.id LEFT JOIN erp_item_codes c ON c.product_id = p.id
+      WHERE i.gtin IN (${codes.map(() => "?").join(",")}) OR c.code IN (${codes.map(() => "?").join(",")})`, ...codes, ...codes) : [];
+  if (byCode.length) return byCode;
+  if (nhrn) plain = plain ?? nhrn;
+  return all<{ id: string; name: string; material_id: string | null }>("SELECT id, name, material_id FROM products WHERE material_id IS NOT NULL AND deactivated_at IS NULL")
+    .filter((p) => ndcMatches({ gtin, plain }, p.material_id) || (!!plain && p.material_id === plain));
 }
 
 /** Open PO lines for these products that still have quantity to receive. */

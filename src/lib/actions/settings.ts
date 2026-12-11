@@ -6,6 +6,7 @@ import { audit } from "../audit";
 import { done, fail, num, opt, text } from "../flash";
 import { LOCATION_KIND_NAMES, binPrefix, ZONES, type LocationKind } from "../inventory/constants";
 import { setErpSetting } from "../erp-settings";
+import { activePeople, setReceivingWatchers } from "../notify";
 
 const BACK = "/settings";
 
@@ -95,4 +96,15 @@ export async function saveErpSettings(fd: FormData) {
   await audit(user, "erp.settings.update", "erp_settings", null, { adjust_approval_limit: limit, default_min_shelf_life_days: shelf });
   revalidatePath(BACK);
   done(BACK, "Settings saved.");
+}
+
+/** People told about every goods receipt (in the CRM bell): new receipts without a PO, and every posted receipt. */
+export async function saveReceivingWatchers(fd: FormData) {
+  const user = await requirePerm("erp.settings");
+  const ok = new Set(activePeople().map((p) => p.id));
+  const ids = fd.getAll("user").map(String).filter((x) => ok.has(x)).slice(0, 20);
+  setReceivingWatchers(ids);
+  await audit(user, "erp.settings.update", "erp_settings", "receiving_notify", { users: ids.length });
+  revalidatePath(BACK);
+  done(BACK, "Saved: who is told about receipts.");
 }

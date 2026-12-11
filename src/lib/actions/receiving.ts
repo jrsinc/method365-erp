@@ -14,6 +14,33 @@ import { sign, verifySigner } from "../esign";
 import { daysUntil } from "../dates";
 import { saveFile } from "../files";
 import { parseEpcis } from "../epcis";
+import { gtinFromNdc, validGtin } from "../gs1";
+import { zoneFromTempRequirement } from "../inventory/constants";
+import { notifyPeople, receivingWatchers } from "../notify";
+
+/**
+ * Items on a PO that the ERP doesn't know yet get an erp_items row, with the GTIN worked out from the NDC
+ * (US: 003 + NDC + check digit) and the storage zone from the CRM product's temperature text. Items that exist
+ * without a GTIN get one the same way. Anything uncertain is left for the first scan or the Items page.
+ */
+async function ensureItems(user: { id: string; email: string }, poId: string) {
+  const made: string[] = [];
+  for (const l of getPoLines(poId)) {
+    if (!l.product_id) continue;
+    const p = get<{ name: string; material_id: string | null; temp_requirement: string | null }>("SELECT name, material_id, temp_requirement FROM products WHERE id = ?", l.product_id);
+    const gtin = gtinFromNdc(p?.material_id ?? l.material_id);
+    const free = gtin && !get("SELECT 1 FROM erp_items WHERE gtin = ?", gtin) ? gtin : null;
+    const item = get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", l.product_id);
+    if (!item) {
+      run("INSERT INTO erp_items(product_id, gtin, zone, updated_by) VALUES (?,?,?,?)", l.product_id, free, zoneFromTempRequirement(p?.temp_requirement), user.id);
+      made.push(`${p?.name}: new item${free ? `, GTIN ${free}` : ""}`);
+    } else if (!item.gtin && free) {
+      run("UPDATE erp_items SET gtin = ?, updated_by = ?, updated_at = datetime('now') WHERE product_id = ?", free, user.id, l.product_id);
+      made.push(`${p?.name}: GTIN ${free}`);
+    }
+  }
+  if (made.length) await audit(user, "erp.item.auto", "purchase_orders", poId, { items: made });
+}
 
 const page = (id: string) => `/receive/${id}`;
 
@@ -37,6 +64,7 @@ export async function startReceipt(fd: FormData) {
   }
   const warehouseId = text(fd.get("warehouse_id"));
   if (!get("SELECT 1 FROM erp_warehouses WHERE id = ? AND active = 1", warehouseId)) fail("/receive", "Choose a warehouse (Settings).");
+  await ensureItems(user, po.id);
   // A product scanned on the Receive page comes along, so the first pack is filled in once the box is checked.
   const code = text(fd.get("code"), 300);
   const withCode = (rid: string) => page(rid) + (code ? `?code=${encodeURIComponent(code)}` : "");
@@ -54,54 +82,49 @@ const pick = <T extends readonly string[]>(v: FormDataEntryValue | null, list: T
   return (list as readonly string[]).includes(s) ? s : null;
 };
 
+/** Field readers: only fields present in the submitted form are saved (the outside and inside cards are separate forms). */
+const FIELDS: Record<string, (v: FormDataEntryValue | null) => string | number | null> = {
+  shipper: (v) => opt(v, 120), carrier: (v) => opt(v, 60), awb: (v) => opt(v, 60), seal_no: (v) => opt(v, 60),
+  logger: (v) => pick(v, YES_NO_NA), logger_no: (v) => opt(v, 80), logger_result: (v) => opt(v, 200),
+  vehicle_ok: (v) => pick(v, VEHICLE_OK), vehicle_note: (v) => opt(v, 300), stock_type: (v) => pick(v, STOCK_TYPES) ?? "New",
+  address_ok: yn, asl_ok: yn, coa_attached: yn, t3_attached: yn, po_on_dn: yn, damage: yn, epcis_received: yn,
+  kit_range: (v) => opt(v, 120), seq_range: (v) => opt(v, 120), remarks: (v) => opt(v, 1000), box_note: (v) => opt(v, 500),
+  box_count: (v) => (Number.isInteger(num(v)) && num(v) > 0 ? num(v) : null),
+  notify_to: (v) => { const s = text(v); return s && get("SELECT 1 FROM users WHERE id = ? AND active = 1", s) ? s : null; },
+};
+
 export async function saveReceiptHeader(fd: FormData) {
   const user = await requirePerm("erp.receive");
   const id = text(fd.get("id"));
-  draftOr(id);
-  const carrier = text(fd.get("carrier"), 60);
-  const v = {
-    shipper: opt(fd.get("shipper"), 120), carrier: carrier || null, awb: opt(fd.get("awb"), 60), seal_no: opt(fd.get("seal_no"), 60),
-    logger: pick(fd.get("logger"), YES_NO_NA), logger_result: opt(fd.get("logger_result"), 200),
-    vehicle_ok: pick(fd.get("vehicle_ok"), VEHICLE_OK), vehicle_note: opt(fd.get("vehicle_note"), 300),
-    stock_type: pick(fd.get("stock_type"), STOCK_TYPES) ?? "New",
-    address_ok: yn(fd.get("address_ok")), asl_ok: yn(fd.get("asl_ok")), coa_attached: yn(fd.get("coa_attached")),
-    t3_attached: yn(fd.get("t3_attached")), po_on_dn: yn(fd.get("po_on_dn")), damage: yn(fd.get("damage")),
-    kit_range: opt(fd.get("kit_range"), 120), seq_range: opt(fd.get("seq_range"), 120), remarks: opt(fd.get("remarks"), 1000),
-    logger_no: opt(fd.get("logger_no"), 80), epcis_received: yn(fd.get("epcis_received")),
-    box_count: Number.isInteger(num(fd.get("box_count"))) && num(fd.get("box_count")) > 0 ? num(fd.get("box_count")) : null, box_note: opt(fd.get("box_note"), 500),
-  };
+  const r = draftOr(id);
+  const v: Record<string, string | number | null> = {};
+  // Radio groups send nothing when unanswered: the form lists its fields in "fields".
+  const listed = text(fd.get("fields"), 1000).split(",").filter((k) => k in FIELDS);
+  for (const k of listed) v[k] = FIELDS[k](fd.get(k));
   const code = text(fd.get("code"), 300);
   const back = page(id) + (code ? `?code=${encodeURIComponent(code)}` : "");
   const boxCheck = text(fd.get("intent")) === "box";
+  // Outside of the box: only what can be seen before opening it.
   if (boxCheck) {
-    const missing = [
-      !v.carrier && "carrier", !v.vehicle_ok && "delivery vehicle acceptable", !v.logger && "data logger",
-      v.logger === "Yes" && !v.logger_no && "data logger number", v.address_ok == null && "delivery address correct",
-      v.damage == null && "damage or spillage", v.t3_attached == null && "DSCSA transaction data received",
-      v.epcis_received == null && "EPCIS file received",
-    ].filter(Boolean);
-    if (missing.length) {
-      saveHeader(id, v);
-      fail(back, `Before opening the box, fill in: ${missing.join(", ")}.`);
-    }
+    const missing = [!v.carrier && "carrier", v.damage == null && "box damaged? (yes / no)"].filter(Boolean);
+    if (missing.length) { saveHeader(id, v); fail(back, `Fill in: ${missing.join(", ")}.`); }
   }
+  if (v.logger === "Yes" && !v.logger_no && listed.includes("logger_no")) { saveHeader(id, v); fail(back, "Enter the data logger number (it's printed on the logger)."); }
   saveHeader(id, v);
-  if (boxCheck) run("UPDATE erp_receipts SET box_checked_by = ?, box_checked_at = datetime('now') WHERE id = ? AND box_checked_at IS NULL", user.id, id);
+  if (boxCheck) {
+    run("UPDATE erp_receipts SET box_checked_by = ?, box_checked_at = datetime('now') WHERE id = ? AND box_checked_at IS NULL", user.id, id);
+    // Known from the CRM: the supplier is on the approved list (receiving is refused otherwise).
+    if (r.asl_ok == null) run("UPDATE erp_receipts SET asl_ok = 1 WHERE id = ?", id);
+  }
   await audit(user, boxCheck ? "erp.receipt.box_checked" : "erp.receipt.update", "erp_receipts", id, v);
   revalidatePath(page(id));
-  done(back, boxCheck ? (v.damage ? "Box checked: damage recorded. Take photos and tell QA before opening." : "Box checked. Open it and scan each product.") : "Receipt details saved.");
+  done(back, boxCheck ? (v.damage ? "Damage recorded: take photos and tell QA before opening the box." : "Box OK. Open it: check the logger and documents, then scan each pack.") : "Saved.");
 }
 
-type Header = Record<string, string | number | null>;
-function saveHeader(id: string, v: Header) {
-  run(
-    `UPDATE erp_receipts SET shipper=?, carrier=?, awb=?, seal_no=?, logger=?, logger_result=?, vehicle_ok=?, vehicle_note=?, stock_type=?,
-       address_ok=?, asl_ok=?, coa_attached=?, t3_attached=?, po_on_dn=?, damage=?, kit_range=?, seq_range=?, remarks=?,
-       logger_no=?, epcis_received=?, box_count=?, box_note=? WHERE id = ?`,
-    v.shipper, v.carrier, v.awb, v.seal_no, v.logger, v.logger_result, v.vehicle_ok, v.vehicle_note, v.stock_type,
-    v.address_ok, v.asl_ok, v.coa_attached, v.t3_attached, v.po_on_dn, v.damage, v.kit_range, v.seq_range, v.remarks,
-    v.logger_no, v.epcis_received, v.box_count, v.box_note, id,
-  );
+function saveHeader(id: string, v: Record<string, string | number | null>) {
+  const keys = Object.keys(v).filter((k) => k in FIELDS);
+  if (!keys.length) return;
+  run(`UPDATE erp_receipts SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`, ...keys.map((k) => v[k]), id);
 }
 
 /** Reads the supplier's EPCIS file (DSCSA): keeps the file and the serials it lists, to match against the scans. */
@@ -137,21 +160,137 @@ export async function importEpcis(fd: FormData) {
   done(back, `EPCIS read: ${parsed.items.length} serial number(s)${parsed.cases.length ? ` in ${parsed.cases.length} case(s)` : ""}${added < parsed.items.length ? ` (${parsed.items.length - added} were already loaded)` : ""}. Scan each pack to match them.`);
 }
 
+/**
+ * Receiving without a PO (the operations team doesn't always know it): the goods are received into Quarantine as
+ * usual, and the PO is linked later. The person chosen (and the people set in Settings) are told at once.
+ */
+export async function startReceiptNoPo(fd: FormData) {
+  const user = await requirePerm("erp.receive");
+  const warehouseId = text(fd.get("warehouse_id"));
+  if (!get("SELECT 1 FROM erp_warehouses WHERE id = ? AND active = 1", warehouseId)) fail("/receive", "Choose a warehouse (Settings).");
+  const supplierId = text(fd.get("supplier_id")) || null;
+  if (supplierId) {
+    const sup = getSupplier(supplierId);
+    if (!sup) fail("/receive", "Supplier not found.");
+    if (!SUPPLIER_OK.includes(sup.status ?? "")) {
+      await audit(user, "erp.receipt.denied", "suppliers", sup.id, { reason: `supplier status ${sup.status ?? "missing"}`, no_po: true });
+      fail("/receive", `${sup.name} is ${sup.status ?? "not set"} in the CRM. Only Approved or Active suppliers can deliver: tell QA and the HOD Warehouse.`);
+    }
+  }
+  const notifyTo = text(fd.get("notify_to")) || null;
+  if (notifyTo && !get("SELECT 1 FROM users WHERE id = ? AND active = 1", notifyTo)) fail("/receive", "Choose who to tell from the list.");
+  const id = newId();
+  run("INSERT INTO erp_receipts(id, warehouse_id, po_id, supplier_id, created_by, notify_to) VALUES (?,?,NULL,?,?,?)", id, warehouseId, supplierId, user.id, notifyTo);
+  const who = getSupplier(supplierId)?.name;
+  const told = notifyPeople([notifyTo, ...receivingWatchers()], `Goods arriving without a PO${who ? ` from ${who}` : ""}: ${user.name} is receiving them. Link the PO in the ERP.`, page(id), user.id);
+  await audit(user, "erp.receipt.start", "erp_receipts", id, { po: null, no_po: true, supplier: who ?? null, notified: told });
+  const code = text(fd.get("code"), 300);
+  redirect(page(id) + (code ? `?code=${encodeURIComponent(code)}` : ""));
+}
+
+type RecvLine = { id: string | null; product_id: string | null; product_name: string | null; quantity: number; received: number; unit_price: number | null };
+
+/** A product chosen on a receipt without PO ("p:<product id>"). */
+function productLine(pick: string): RecvLine | undefined {
+  if (!pick.startsWith("p:")) return undefined;
+  const p = get<{ id: string; name: string }>("SELECT id, name FROM products WHERE id = ?", pick.slice(2));
+  return p ? { id: null, product_id: p.id, product_name: p.name, quantity: Number.POSITIVE_INFINITY, received: 0, unit_price: null } : undefined;
+}
+
+/**
+ * Links a receipt that came in without a PO to its PO: each line is matched to a PO line with the same product and
+ * enough quantity left. Works on a draft or a posted receipt; a posted one updates the PO status (agreed CRM write).
+ */
+export async function linkReceiptPo(fd: FormData) {
+  const user = await requirePerm("erp.receive");
+  const id = text(fd.get("id"));
+  const back = page(id);
+  const r = getReceipt(id);
+  if (!r) fail("/receive", "Receipt not found.");
+  if (r.po_id) fail(back, `This receipt is already linked to PO ${r.po_number}.`);
+  const po = getPo(text(fd.get("po_id")));
+  if (!po) fail(back, "Choose the purchase order.");
+  if (!PO_OPEN.includes(po.status)) fail(back, `PO ${po.number} is ${po.status}: only Sent, Confirmed or Partially received POs can be linked.`);
+  if (r.supplier_id && po.supplier_id !== r.supplier_id) fail(back, `PO ${po.number} is from another supplier than this receipt.`);
+  const sup = getSupplier(po.supplier_id);
+  if (!sup || !SUPPLIER_OK.includes(sup.status ?? "")) fail(back, `${sup?.name ?? "The supplier"} is ${sup?.status ?? "not set"} in the CRM: tell QA.`);
+  const poLines = getPoLines(po.id);
+  const lines = getReceiptLines(id);
+  const left = new Map(poLines.map((l) => [l.id, l.quantity - l.received - all<{ q: number }>(
+    "SELECT COALESCE(SUM(rl.qty),0) q FROM erp_receipt_lines rl JOIN erp_receipts x ON x.id = rl.receipt_id WHERE rl.po_item_id = ? AND x.status = 'Draft'", l.id)[0].q]));
+  const plan: { line: string; poItem: string; price: number | null }[] = [];
+  const missing: string[] = [];
+  for (const l of lines) {
+    const pl = poLines.find((x) => x.product_id === l.product_id && (left.get(x.id) ?? 0) >= l.qty);
+    if (!pl) { missing.push(`${l.product_name ?? "product"} × ${l.qty}`); continue; }
+    left.set(pl.id, (left.get(pl.id) ?? 0) - l.qty);
+    plan.push({ line: l.id, poItem: pl.id, price: pl.unit_price });
+  }
+  if (missing.length) fail(back, `Not on PO ${po.number} (or more than is left on it): ${missing.join(", ")}. Choose another PO, or tell QA (discrepancy).`);
+  tx(() => {
+    for (const p of plan) {
+      run("UPDATE erp_receipt_lines SET po_item_id = ?, unit_cost = COALESCE(unit_cost, ?), currency = COALESCE(currency, ?) WHERE id = ?", p.poItem, p.price, po.currency ?? null, p.line);
+      run("UPDATE erp_stock SET unit_cost = ?, currency = ? WHERE receipt_line_id = ? AND unit_cost IS NULL", p.price, po.currency ?? null, p.line);
+    }
+    run("UPDATE erp_receipts SET po_id = ?, supplier_id = ? WHERE id = ?", po.id, po.supplier_id, id);
+    if (r.status !== "Draft") {
+      const after = getPoLines(po.id);
+      const status = after.length > 0 && after.every((pl) => pl.received >= pl.quantity) ? "Received" : "Partially received";
+      if (po.status !== status) run("UPDATE purchase_orders SET status = ?, updated_at = datetime('now') WHERE id = ?", status, po.id);
+    }
+  });
+  await ensureItems(user, po.id);
+  const told = notifyPeople([r.notify_to, r.created_by, ...receivingWatchers()], `${r.number ?? "Receipt"} linked to PO ${po.number} by ${user.name}.`, back, user.id);
+  await audit(user, "erp.receipt.po_linked", "erp_receipts", id, { po: po.number, lines: plan.length, notified: told });
+  if (r.status !== "Draft") await audit(user, "erp.po.status", "purchase_orders", po.id, { po: po.number, by_receipt: r.number, status: getPo(po.id)?.status });
+  revalidatePath(back);
+  done(back, `Linked to PO ${po.number}.`);
+}
+
 export async function addReceiptLine(fd: FormData) {
   const user = await requirePerm("erp.receive");
   const id = text(fd.get("receipt_id"));
   const r = draftOr(id);
   const back = page(id);
   if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1), then open it and scan the products.");
-  const line = getPoLines(r.po_id!).find((l) => l.id === text(fd.get("po_item_id")));
-  if (!line) fail(back, "Choose the PO line this product belongs to. A product that is not on the PO is a discrepancy: tell QA.");
+  const pickId = text(fd.get("po_item_id"));
+  const line: RecvLine | undefined = r.po_id ? getPoLines(r.po_id).find((l) => l.id === pickId) : productLine(pickId);
+  if (!line) fail(back, r.po_id ? "Choose the PO line this product belongs to. A product that is not on the PO is a discrepancy: tell QA." : "Choose the product.");
   if (!line.product_id) fail(back, "That PO line has no product from the product master. Fix the PO in the CRM first.");
+  // A code the person linked to this line (comparator / foreign pack): stored as the item's GTIN if it has none,
+  // otherwise as an extra code. A code that belongs to another product is refused.
+  const linkCode = text(fd.get("link_code"), 40);
+  if (linkCode) {
+    const other = get<{ product_id: string }>("SELECT product_id FROM erp_items WHERE gtin = ? UNION SELECT product_id FROM erp_item_codes WHERE code = ?", linkCode, linkCode);
+    if (other && other.product_id !== line.product_id) fail(back, `Code ${linkCode} already belongs to another product. This pack isn't ${line.product_name}: set it aside and tell QA.`);
+    if (!other) {
+      const cur = get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id);
+      if (validGtin(linkCode) && !cur?.gtin) {
+        if (cur) run("UPDATE erp_items SET gtin = ?, updated_by = ?, updated_at = datetime('now') WHERE product_id = ?", linkCode, user.id, line.product_id);
+        else run("INSERT INTO erp_items(product_id, gtin, updated_by) VALUES (?,?,?)", line.product_id, linkCode, user.id);
+      } else {
+        run("INSERT INTO erp_item_codes(code, product_id, kind, created_by) VALUES (?,?,?,?)", linkCode, line.product_id, validGtin(linkCode) ? "GTIN" : "National / other", user.id);
+      }
+      await audit(user, "erp.item.code_linked", "erp_items", line.product_id, { code: linkCode, product: line.product_name, receipt: id });
+    }
+  }
+  // The first scan teaches the item its GTIN (matched to the PO line by NDC).
+  const scannedGtin = linkCode ? "" : text(fd.get("gtin"), 14);
+  if (validGtin(scannedGtin)) {
+    const cur = get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id);
+    const owner = get<{ product_id: string }>("SELECT product_id FROM erp_items WHERE gtin = ?", scannedGtin);
+    if (owner && owner.product_id !== line.product_id) fail(back, `GTIN ${scannedGtin} belongs to another item. This pack isn't ${line.product_name}: set it aside and tell QA.`);
+    if (cur?.gtin && cur.gtin !== scannedGtin) fail(back, `This pack's GTIN ${scannedGtin} isn't the item's GTIN ${cur.gtin}. Check the product, or correct the item (Items).`);
+    if (!cur) run("INSERT INTO erp_items(product_id, gtin, updated_by) VALUES (?,?,?)", line.product_id, scannedGtin, user.id);
+    else if (!cur.gtin) run("UPDATE erp_items SET gtin = ?, updated_by = ?, updated_at = datetime('now') WHERE product_id = ?", scannedGtin, user.id, line.product_id);
+    if (!cur?.gtin) await audit(user, "erp.item.gtin_learned", "erp_items", line.product_id, { gtin: scannedGtin, receipt: id });
+  }
   const item = get<{ lot_controlled: number; serial_controlled: number; min_shelf_life_days: number | null }>("SELECT lot_controlled, serial_controlled, min_shelf_life_days FROM erp_items WHERE product_id = ?", line.product_id);
   if (!item) fail(back, `Set up the item first (Items → ${line.product_name ?? "product"}): storage zone and GTIN.`);
 
   const qty = num(fd.get("qty"));
   if (!(qty > 0)) fail(back, "Enter the quantity received.");
-  const inDraft = get<{ q: number }>("SELECT COALESCE(SUM(qty),0) q FROM erp_receipt_lines WHERE receipt_id = ? AND po_item_id = ?", id, line.id)!.q;
+  const inDraft = line.id ? get<{ q: number }>("SELECT COALESCE(SUM(qty),0) q FROM erp_receipt_lines WHERE receipt_id = ? AND po_item_id = ?", id, line.id)!.q : 0;
   const remaining = line.quantity - line.received - inDraft;
   if (qty > remaining) fail(back, `Only ${remaining} left to receive on this PO line (ordered ${line.quantity}). Extra quantity is a discrepancy: tell QA.`);
 
@@ -169,8 +308,9 @@ export async function addReceiptLine(fd: FormData) {
   }
 
   const serials = text(fd.get("serials"), 20000).split(/[\s,]+/).filter(Boolean);
-  if (item.serial_controlled) {
-    if (serials.length !== qty) fail(back, `This item is serialised: scan ${qty} serial numbers (got ${serials.length}).`);
+  // Serial numbers are recorded when scanned (optional): never more than the quantity, never twice.
+  if (serials.length) {
+    if (serials.length > qty) fail(back, `${serials.length} serial numbers scanned but the quantity is ${qty}. Correct the quantity or clear the extra serials.`);
     if (new Set(serials).size !== serials.length) fail(back, "The same serial number was scanned twice.");
     const used = all<{ serials: string }>("SELECT serials FROM erp_receipt_lines WHERE product_id = ? AND serials IS NOT NULL", line.product_id)
       .flatMap((x) => JSON.parse(x.serials) as string[]);
@@ -179,7 +319,7 @@ export async function addReceiptLine(fd: FormData) {
   }
 
   // DSCSA: when the EPCIS file is loaded, every scanned serial must be in it, with the same lot.
-  const gtin = get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id)?.gtin ?? null;
+  const gtin = (validGtin(text(fd.get("gtin"), 14)) ? text(fd.get("gtin"), 14) : null) ?? get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id)?.gtin ?? null;
   const epcisCount = get<{ n: number }>("SELECT COUNT(*) n FROM erp_epcis_items WHERE receipt_id = ?", id)!.n;
   if (epcisCount && serials.length) {
     const known = new Map(all<{ serial: string; lot: string | null }>("SELECT serial, lot FROM erp_epcis_items WHERE receipt_id = ? AND gtin = ?", id, gtin ?? "").map((x) => [x.serial, x.lot]));
@@ -246,10 +386,8 @@ export async function postReceipt(fd: FormData) {
   const lines = getReceiptLines(id);
   if (!lines.length) fail(back, "Add at least one line before posting.");
   if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1).");
-  const missing = [
-    !r.carrier && "carrier", !r.vehicle_ok && "delivery vehicle acceptable", !r.logger && "data logger", r.address_ok == null && "address checked",
-  ].filter(Boolean);
-  if (missing.length) fail(back, `Fill in: ${missing.join(", ")} (Receipt details), then post.`);
+  const missing = [!r.carrier && "carrier", !r.logger && "data logger in the box (yes / no / N/A)", r.logger === "Yes" && !r.logger_no && "data logger number"].filter(Boolean);
+  if (missing.length) fail(back, `Fill in: ${missing.join(", ")}, then post.`);
   if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: the receipt was not signed or posted.");
 
   let number = "";
@@ -283,6 +421,8 @@ export async function postReceipt(fd: FormData) {
   }
   await audit(user, "erp.receipt.post", "erp_receipts", id, { number, po: r.po_number, lines: lines.length, qty: lines.reduce((a, l) => a + l.qty, 0) });
   if (r.po_id) await audit(user, "erp.po.status", "purchase_orders", r.po_id, { po: r.po_number, by_receipt: number, status: getPo(r.po_id)?.status });
+  const qtyAll = lines.reduce((a, l) => a + l.qty, 0);
+  notifyPeople([r.notify_to, ...receivingWatchers()], `${number} received by ${user.name}: ${qtyAll} unit(s)${r.supplier_name ? ` from ${r.supplier_name}` : ""}${r.po_number ? `, PO ${r.po_number}` : ", NO PO yet: link it"}. In quarantine for QA.`, back, user.id);
   revalidatePath("/receive");
   done(back, `Posted ${number}. The goods are in Quarantine until QA approves. Print the Goods Receipt Report for signing.`);
 }

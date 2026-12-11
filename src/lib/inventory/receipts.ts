@@ -8,7 +8,7 @@ export type Receipt = {
   logger: string | null; logger_result: string | null; vehicle_ok: string | null; vehicle_note: string | null; stock_type: string;
   address_ok: number | null; asl_ok: number | null; coa_attached: number | null; t3_attached: number | null; po_on_dn: number | null; damage: number | null;
   kit_range: string | null; seq_range: string | null; remarks: string | null;
-  logger_no: string | null; epcis_received: number | null; box_count: number | null; box_note: string | null; box_checked_by: string | null; box_checked_at: string | null;
+  logger_no: string | null; epcis_received: number | null; box_count: number | null; box_note: string | null; box_checked_by: string | null; box_checked_at: string | null; notify_to: string | null;
   created_by: string; created_at: string; received_by: string | null; received_at: string | null; qa_by: string | null; qa_at: string | null; qa_note: string | null;
   warehouse_code: string; warehouse_name: string; warehouse_address: string | null;
   po_number: string | null; supplier_ref: string | null; supplier_name: string | null; supplier_status: string | null;

@@ -268,6 +268,20 @@ function migrateErp(db: DatabaseSync) {
       CREATE INDEX IF NOT EXISTS idx_erp_epcis_items_receipt ON erp_epcis_items(receipt_id);
     `);
   }
+  if (current < 6) {
+    // Extra barcodes per item: comparator / foreign-market GTINs and EANs, PZN, national numbers (GS1 AI 710–715)…
+    // Linked by a person at receiving ("this code is this product") and audited.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS erp_item_codes (
+        code TEXT PRIMARY KEY, product_id TEXT NOT NULL REFERENCES products(id), kind TEXT NOT NULL,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_item_codes_product ON erp_item_codes(product_id);
+    `);
+    // Receiving without a PO: the person to tell (the PO is linked later).
+    const cols = db.prepare("PRAGMA table_info(erp_receipts)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "notify_to")) db.exec("ALTER TABLE erp_receipts ADD COLUMN notify_to TEXT");
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

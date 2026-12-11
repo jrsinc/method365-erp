@@ -49,7 +49,7 @@ export function PickScan({ id, action, bins }: { id: string; action: (fd: FormDa
         </div>
       )}
       {msg && <p role="alert" className="rounded-xl bg-danger-soft px-4 py-3 font-medium text-danger">{msg}</p>}
-      <ScanInput placeholder={bins ? (current ? "2. Scan each pack from this bin" : "Scan the bin label") : "Scan each pack (GS1 DataMatrix / GS1-128)"} onScan={onScan} />
+      <ScanInput twoD placeholder={bins ? (current ? "2. Scan each pack from this bin" : "Scan the bin label") : "Scan each pack (GS1 DataMatrix / GS1-128)"} onScan={onScan} />
     </form>
   );
 }
