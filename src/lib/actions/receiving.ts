@@ -16,7 +16,7 @@ import { saveFile } from "../files";
 import { parseEpcis } from "../epcis";
 import { gtinFromNdc, validGtin } from "../gs1";
 import { zoneFromTempRequirement } from "../inventory/constants";
-import { notifyPeople, receivingWatchers } from "../notify";
+import { notifyPeople, qaPeople, receivingWatchers, watchers } from "../notify";
 
 /**
  * Items on a PO that the ERP doesn't know yet get an erp_items row, with the GTIN worked out from the NDC
@@ -89,6 +89,7 @@ const FIELDS: Record<string, (v: FormDataEntryValue | null) => string | number |
   vehicle_ok: (v) => pick(v, VEHICLE_OK), vehicle_note: (v) => opt(v, 300), stock_type: (v) => pick(v, STOCK_TYPES) ?? "New",
   address_ok: yn, asl_ok: yn, coa_attached: yn, t3_attached: yn, po_on_dn: yn, damage: yn, epcis_received: yn,
   kit_range: (v) => opt(v, 120), seq_range: (v) => opt(v, 120), remarks: (v) => opt(v, 1000), box_note: (v) => opt(v, 500),
+  dedusted: yn, damage_on_awb: yn, dn_matches: yn, logger_excursion: yn, discrepancy_note: (v) => opt(v, 500),
   box_count: (v) => (Number.isInteger(num(v)) && num(v) > 0 ? num(v) : null),
   notify_to: (v) => { const s = text(v); return s && get("SELECT 1 FROM users WHERE id = ? AND active = 1", s) ? s : null; },
 };
@@ -106,19 +107,56 @@ export async function saveReceiptHeader(fd: FormData) {
   const boxCheck = text(fd.get("intent")) === "box";
   // Outside of the box: only what can be seen before opening it.
   if (boxCheck) {
-    const missing = [!v.carrier && "carrier", v.damage == null && "box damaged? (yes / no)"].filter(Boolean);
+    const missing = [!v.carrier && "carrier", v.damage == null && "box damaged? (yes / no)",
+      v.damage === 1 && v.damage_on_awb == null && "damage written on the airway bill / delivery note? (yes / no)"].filter(Boolean);
     if (missing.length) { saveHeader(id, v); fail(back, `Fill in: ${missing.join(", ")}.`); }
+    // SOP OPS-003 5.3: the box is dedusted in the dedusting area before it is inspected and opened.
+    if (v.dedusted !== 1) { saveHeader(id, v); fail(back, "Dedust the box in the dedusting area (clean, dry mop) and tick it, then check the box."); }
+    if (v.damage === 1 && v.damage_on_awb === 0 && !v.box_note) { saveHeader(id, v); fail(back, "The damage isn't on the airway bill: say why in Notes on the box (e.g. driver left)."); }
   }
+  if (v.logger_excursion === 1 && !v.logger_result && listed.includes("logger_result")) { saveHeader(id, v); fail(back, "The logger shows an excursion: write what it shows in Logger reading (highest / lowest, how long)."); }
   if (v.logger === "Yes" && !v.logger_no && listed.includes("logger_no")) { saveHeader(id, v); fail(back, "Enter the data logger number (it's printed on the logger)."); }
   saveHeader(id, v);
   if (boxCheck) {
     run("UPDATE erp_receipts SET box_checked_by = ?, box_checked_at = datetime('now') WHERE id = ? AND box_checked_at IS NULL", user.id, id);
-    // Known from the CRM: the supplier is on the approved list (receiving is refused otherwise).
-    if (r.asl_ok == null) run("UPDATE erp_receipts SET asl_ok = 1 WHERE id = ?", id);
+    // Supplier from the PO: checked against the CRM's approved list when the receipt started. Without a PO it stays
+    // open until the PO is linked, and QA can't release the goods before that.
+    if (r.asl_ok == null && r.supplier_id) run("UPDATE erp_receipts SET asl_ok = 1 WHERE id = ?", id);
   }
-  await audit(user, boxCheck ? "erp.receipt.box_checked" : "erp.receipt.update", "erp_receipts", id, v);
+  const told = tellQa(id, user.id);
+  await audit(user, boxCheck ? "erp.receipt.box_checked" : "erp.receipt.update", "erp_receipts", id, { ...v, ...(told.length ? { qa_told: told } : {}) });
   revalidatePath(page(id));
-  done(back, boxCheck ? (v.damage ? "Damage recorded: take photos and tell QA before opening the box." : "Box OK. Open it: check the logger and documents, then scan each pack.") : "Saved.");
+  const toldMsg = told.length ? ` QA told about: ${told.join(", ")}.` : "";
+  done(back, (boxCheck ? (v.damage ? "Damage recorded: take photos. QA and the receiving team are told." : "Box OK. Open it: check the logger and documents, then scan each pack.") : "Saved.") + toldMsg);
+}
+
+/** Problems SOP OPS-003 says must go to QA (and the HOD Warehouse / management), from what is saved on the receipt. */
+function receiptIssues(r: NonNullable<ReturnType<typeof getReceipt>>) {
+  const disc = ([["address", r.address_ok === 0, "our address not on the label"], ["po", r.po_on_dn === 0, "no PO # on the delivery note"],
+    ["dn", r.dn_matches === 0, "delivery note doesn't match the PO (product, NDC or quantity)"]] as const)
+    .filter(([, on]) => on).map(([key, , text]) => ({ key: `discrepancy:${key}`, text }));
+  return { damage: r.damage === 1, discrepancy: disc, logger: r.logger_excursion === 1 };
+}
+
+/** Sends each kind of QA notice once per receipt (5.4 damage, 5.7 discrepancies, 5.8 logger excursion). */
+function tellQa(id: string, by: string): string[] {
+  const r = getReceipt(id);
+  if (!r) return [];
+  const sent = new Set((r.qa_told ?? "").split(",").filter(Boolean));
+  const is = receiptIssues(r);
+  const what = `${r.number ?? "Receipt (draft)"}${r.supplier_name ? ` from ${r.supplier_name}` : ""}${r.po_number ? ` (PO ${r.po_number})` : ""}`;
+  const told: string[] = [];
+  const tell = (key: string, ids: (string | null)[], title: string) => {
+    if (sent.has(key)) return;
+    notifyPeople(ids, title, page(id), by);
+    sent.add(key);
+    told.push(key.replace("discrepancy:", "discrepancy "));
+  };
+  if (is.damage) tell("damage", [...qaPeople(), ...receivingWatchers(), r.notify_to], `DAMAGED shipment at receiving: ${what}. Photos in the ERP. Tell the customer and the supplier.`);
+  for (const d of is.discrepancy) tell(d.key, [...qaPeople(), ...receivingWatchers()], `Receiving discrepancy, ${what}: ${d.text}.`);
+  if (is.logger) tell("logger", [...qaPeople(), ...watchers("temperature_notify")], `Data logger EXCURSION on arrival: ${what}, logger ${r.logger_no ?? "?"}: ${r.logger_result ?? ""}. Goods stay in quarantine.`);
+  if (told.length) run("UPDATE erp_receipts SET qa_told = ? WHERE id = ?", [...sent].join(","), id);
+  return told;
 }
 
 function saveHeader(id: string, v: Record<string, string | number | null>) {
@@ -232,7 +270,7 @@ export async function linkReceiptPo(fd: FormData) {
       run("UPDATE erp_receipt_lines SET po_item_id = ?, unit_cost = COALESCE(unit_cost, ?), currency = COALESCE(currency, ?) WHERE id = ?", p.poItem, p.price, po.currency ?? null, p.line);
       run("UPDATE erp_stock SET unit_cost = ?, currency = ? WHERE receipt_line_id = ? AND unit_cost IS NULL", p.price, po.currency ?? null, p.line);
     }
-    run("UPDATE erp_receipts SET po_id = ?, supplier_id = ? WHERE id = ?", po.id, po.supplier_id, id);
+    run("UPDATE erp_receipts SET po_id = ?, supplier_id = ?, asl_ok = 1 WHERE id = ?", po.id, po.supplier_id, id);
     if (r.status !== "Draft") {
       const after = getPoLines(po.id);
       const status = after.length > 0 && after.every((pl) => pl.received >= pl.quantity) ? "Received" : "Partially received";
@@ -386,7 +424,11 @@ export async function postReceipt(fd: FormData) {
   const lines = getReceiptLines(id);
   if (!lines.length) fail(back, "Add at least one line before posting.");
   if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1).");
-  const missing = [!r.carrier && "carrier", !r.logger && "data logger in the box (yes / no / N/A)", r.logger === "Yes" && !r.logger_no && "data logger number"].filter(Boolean);
+  const is = receiptIssues(r);
+  const missing = [!r.carrier && "carrier", !r.logger && "data logger in the box (yes / no / N/A)", r.logger === "Yes" && !r.logger_no && "data logger number",
+    r.logger === "Yes" && r.logger_excursion == null && "logger shows an excursion? (yes / no)",
+    r.dn_matches == null && "delivery note matches the PO? (yes / no)",
+    is.discrepancy.length > 0 && !r.discrepancy_note && "what was done about the discrepancy (step 2)"].filter(Boolean);
   if (missing.length) fail(back, `Fill in: ${missing.join(", ")}, then post.`);
   if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: the receipt was not signed or posted.");
 
@@ -451,7 +493,13 @@ export async function qaDecideReceipt(fd: FormData) {
   }
   const note = opt(fd.get("qa_note"), 1000);
   const anyReject = decisions.some((d) => d.decision === "reject");
+  const anyRelease = decisions.some((d) => d.decision === "release");
   if (anyReject && !note) fail(back, "Give the reason for rejecting in the QA note.");
+  // SOP OPS-001 / OPS-003: only goods from a supplier on the approved list are released.
+  if (anyRelease && r.asl_ok !== 1) fail(back, "The supplier isn't confirmed on the approved supplier list (no PO linked yet). Link the PO first, or reject.");
+  const is = receiptIssues(r);
+  if (anyRelease && (is.logger || is.damage || is.discrepancy.length) && !note)
+    fail(back, `This receipt had ${[is.damage && "damage", is.discrepancy.length && "a discrepancy", is.logger && "a logger excursion"].filter(Boolean).join(" and ")}: give your assessment (and the deviation number, if any) in the QA note before releasing.`);
   if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: nothing was approved.");
 
   const allRelease = decisions.every((d) => d.decision === "release");

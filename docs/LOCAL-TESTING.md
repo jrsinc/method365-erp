@@ -112,6 +112,18 @@ BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another p
 * Test pack data (real Vijoice labels): GTIN 00300781028843, lot A0HVDF, expiry 2028-10-31, serials 10015596448902,
   10015574389907, 10015592282609, 10016334425163. The test EPCIS file in `m365-testdata` lists these four.
 
+### Receiving checks from SOP OPS-003 v3.0 (Dec 2026)
+
+* Step 1 needs **Box dedusted** = Yes. If the box is damaged, answer whether "Material found in damaged condition" is on
+  the airway bill, signed by the driver (if not, say why in Notes on the box).
+* Step 2 asks whether the **delivery note matches the PO** and, with a logger, whether it **shows an excursion** (then the
+  logger reading is required). A mismatch needs "what was done" before posting.
+* QA (users whose role has erp.qa; super admins if none) gets a bell notice once per problem: damage, each
+  discrepancy, logger excursion. The temperature watchers are told about logger excursions too.
+* QA can't release goods from a receipt without a PO until the PO is linked (approved supplier not confirmed), and must
+  write a QA note to release anything with damage, a discrepancy or a logger excursion.
+* FRM/OPS/007 shows APPROVED / REJECTED per product and the manufacturing date.
+
 ### Temperature and reusable shippers (step 3, Dec 2026)
 
 * **Settings → Temperature monitoring points**: one per probe / node. The node ID must match the monitoring-system

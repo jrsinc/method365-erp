@@ -155,14 +155,16 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
       <Card title={draft ? "1. Outside of the box: label and photos" : "Outside of the box"}>
         <form action={saveReceiptHeader} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <input type="hidden" name="id" value={id} />
-          <input type="hidden" name="fields" value="notify_to,carrier,awb,box_count,shipper,address_ok,damage,vehicle_ok,box_note" />
+          <input type="hidden" name="fields" value="notify_to,carrier,awb,box_count,shipper,address_ok,damage,damage_on_awb,dedusted,vehicle_ok,box_note" />
           {sp.code && <input type="hidden" name="code" value={String(sp.code)} />}
           <fieldset disabled={!draft || !canReceive} className="contents">
             <Field label="Carrier"><Select name="carrier" options={CARRIERS} value={r.carrier} placeholder="Choose…" /></Field>
             <Field label="Tracking / AWB #"><input name="awb" defaultValue={r.awb ?? ""} className={input} autoComplete="off" /></Field>
             <Field label="Number of boxes"><input name="box_count" type="number" min={1} inputMode="numeric" defaultValue={r.box_count ?? ""} className={input} /></Field>
             <Field label="Shipper (from the label)"><input name="shipper" defaultValue={r.shipper ?? r.supplier_name ?? ""} className={input} /></Field>
+            <YesNo name="dedusted" value={r.dedusted} label="Box dedusted (dedusting area)" />
             <YesNo name="damage" value={r.damage} label="Box damaged, wet or opened?" />
+            <YesNo name="damage_on_awb" value={r.damage_on_awb} label="If damaged: “Material found in damaged condition” on the AWB, signed by the driver" />
             <YesNo name="address_ok" value={r.address_ok} label="Our address on the label" />
             <Field label="Delivery vehicle OK"><Select name="vehicle_ok" options={VEHICLE_OK} value={r.vehicle_ok} placeholder="Choose…" /></Field>
             <Field label="Notes on the box"><input name="box_note" defaultValue={r.box_note ?? ""} className={input} /></Field>
@@ -184,14 +186,17 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
         <Card title={draft ? "2. Inside the box: logger and documents (if applicable)" : "Inside the box"}>
           <form action={saveReceiptHeader} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <input type="hidden" name="id" value={id} />
-            <input type="hidden" name="fields" value="logger,logger_no,logger_result,seal_no,coa_attached,po_on_dn,vehicle_note,stock_type,kit_range,seq_range,remarks" />
+            <input type="hidden" name="fields" value="logger,logger_no,logger_result,logger_excursion,seal_no,coa_attached,po_on_dn,dn_matches,discrepancy_note,vehicle_note,stock_type,kit_range,seq_range,remarks" />
             <fieldset disabled={!draft || !canReceive} className="contents">
               <Field label="Data logger in the box"><Select name="logger" options={YES_NO_NA} value={r.logger} placeholder="Choose…" /></Field>
               <Field label="Logger number" hint="Printed on the logger"><input name="logger_no" defaultValue={r.logger_no ?? ""} className={input} autoComplete="off" /></Field>
               <Field label="Logger reading" hint="e.g. no alarm"><input name="logger_result" defaultValue={r.logger_result ?? ""} className={input} /></Field>
+              <YesNo name="logger_excursion" value={r.logger_excursion} label="If a logger: does it show an excursion?" />
               <Field label="Seal number (if any)"><input name="seal_no" defaultValue={r.seal_no ?? ""} className={input} /></Field>
               <YesNo name="coa_attached" value={r.coa_attached} label="CoA in the box" />
               <YesNo name="po_on_dn" value={r.po_on_dn} label="PO # on delivery note" />
+              <YesNo name="dn_matches" value={r.dn_matches} label="Delivery note matches the PO (product, NDC, quantity)" />
+              <Field label="If anything doesn't match: what was done" hint="QA and the HOD Warehouse are told automatically" className="sm:col-span-2"><input name="discrepancy_note" defaultValue={r.discrepancy_note ?? ""} className={input} /></Field>
               <details className="sm:col-span-2 lg:col-span-4">
                 <summary className="cursor-pointer font-medium text-accent">More (stock type, kit / sequence range, remarks)</summary>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -276,6 +281,10 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
           ) : (
             <form action={qaDecideReceipt} className="space-y-3">
               <input type="hidden" name="id" value={id} />
+              {r.asl_ok !== 1 && <p className="rounded-xl bg-warn-soft p-3 text-warn">Supplier not confirmed on the approved list (no PO linked): you can only reject until the PO is linked.</p>}
+              {(r.damage === 1 || r.logger_excursion === 1 || r.address_ok === 0 || r.po_on_dn === 0 || r.dn_matches === 0) && (
+                <p className="rounded-xl bg-danger-soft p-3 text-danger">Check before deciding: {[r.damage === 1 && "box damaged", r.logger_excursion === 1 && `logger excursion (${r.logger_result ?? ""})`, r.address_ok === 0 && "address not on label", r.po_on_dn === 0 && "no PO # on delivery note", r.dn_matches === 0 && "delivery note doesn't match the PO"].filter(Boolean).join(" · ")}{r.discrepancy_note ? `. Receiving: ${r.discrepancy_note}` : ""}. The QA note is required to release.</p>
+              )}
               {lines.map((l) => {
                 const rel = suggestLocations(l.product_id, "Released", r.warehouse_id, id);
                 const rej = suggestLocations(l.product_id, "Rejected", r.warehouse_id, id);

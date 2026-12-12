@@ -328,6 +328,13 @@ function migrateErp(db: DatabaseSync) {
       CREATE INDEX IF NOT EXISTS idx_erp_shipper_cycles_shipper ON erp_shipper_cycles(shipper_id);
     `);
   }
+  if (current < 8) {
+    // SOP OPS-003 v3.0 receiving checks: dedusting, damage noted on the AWB, delivery note vs PO, logger excursion,
+    // and which QA notices were already sent for a receipt (each once).
+    for (const col of ["dedusted INTEGER", "damage_on_awb INTEGER", "dn_matches INTEGER", "logger_excursion INTEGER", "discrepancy_note TEXT", "qa_told TEXT"]) {
+      if (!(db.prepare("SELECT 1 FROM pragma_table_info('erp_receipts') WHERE name = ?").get(col.split(" ")[0]))) db.exec(`ALTER TABLE erp_receipts ADD COLUMN ${col}`);
+    }
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

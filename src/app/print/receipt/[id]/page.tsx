@@ -83,6 +83,8 @@ export default async function PrintReceipt({ params }: { params: Promise<{ id: s
               <tr><td className="lbl">Country of origin</td><td>{l.country_of_origin}</td><td className="lbl">Lot # / batch #</td><td><b>{l.lot}</b></td></tr>
               <tr><td className="lbl">Storage location</td><td>{l.location_code}</td><td className="lbl">Exp. date</td><td><b>{dmy(l.expiry)}</b></td></tr>
               <tr><td className="lbl">Weight (gms)</td><td>{l.weight_g ?? ""}</td><td className="lbl">Quantity</td><td><b>{l.qty} {l.uom ?? ""}</b></td></tr>
+              <tr><td className="lbl">Mfg. date (if on pack / CoA)</td><td>{dmy(l.mfg_date)}</td><td className="lbl">Material status (QA)</td>
+                <td><Box on={l.decision === "Released"} />APPROVED<Box on={l.decision === "Rejected"} />REJECTED{!l.decision ? <span style={{ fontSize: "8pt" }}> (in quarantine, QA pending)</span> : null}</td></tr>
               <tr><td className="lbl">Dimensions (cms)</td><td colSpan={3}>{l.length_cm ? `${l.length_cm} × ${l.width_cm ?? ""} × ${l.height_cm ?? ""}` : ""}</td></tr>
               <tr><td colSpan={4} style={{ fontSize: "8pt" }}>FOR CLINICAL TRIAL (IMP) / LABELED KITS SUPPLY ATTACH THE MEDICATION LIST / KIT LIST AND/OR PACKING SLIP TO CONFIRM TOTAL NUMBER OF KITS.</td></tr>
               <tr><td className="lbl">Kit range</td><td>{r.kit_range}</td><td className="lbl">Seq. range</td><td>{r.seq_range}</td></tr>
@@ -90,7 +92,8 @@ export default async function PrintReceipt({ params }: { params: Promise<{ id: s
                 {r.remarks}
                 {l.serials ? <div style={{ fontSize: "7.5pt" }}>Serial numbers: {(JSON.parse(l.serials) as string[]).join(", ")}</div> : null}
                 <div style={{ fontSize: "7.5pt" }}>
-                  Checks: address {r.address_ok ? "OK" : r.address_ok === 0 ? "NOT OK" : "—"}; approved supplier {r.asl_ok ? "yes" : r.asl_ok === 0 ? "NO" : "—"}; PO# on delivery note {r.po_on_dn ? "yes" : r.po_on_dn === 0 ? "no" : "—"}; CoA {r.coa_attached ? "received" : r.coa_attached === 0 ? "not received" : "—"}; T3/EPCIS {r.t3_attached ? "received" : r.t3_attached === 0 ? "not received" : "—"}; damage {r.damage ? "YES" : r.damage === 0 ? "none" : "—"}. QA decision: {l.decision ?? "pending"}.
+                  Checks: address {r.address_ok ? "OK" : r.address_ok === 0 ? "NOT OK" : "—"}; approved supplier {r.asl_ok ? "yes" : r.asl_ok === 0 ? "NO" : "—"}; PO# on delivery note {r.po_on_dn ? "yes" : r.po_on_dn === 0 ? "no" : "—"}; CoA {r.coa_attached ? "received" : r.coa_attached === 0 ? "not received" : "—"}; T3/EPCIS {r.t3_attached ? "received" : r.t3_attached === 0 ? "not received" : "—"}; dedusted {r.dedusted ? "yes" : "—"}; damage {r.damage ? `YES${r.damage_on_awb ? " (noted on AWB, driver signed)" : r.damage_on_awb === 0 ? " (NOT noted on AWB)" : ""}` : r.damage === 0 ? "none" : "—"}; delivery note vs PO {r.dn_matches ? "matches" : r.dn_matches === 0 ? "DOES NOT MATCH" : "—"}; logger excursion {r.logger_excursion ? "YES" : r.logger_excursion === 0 ? "no" : "—"}.
+                  {r.discrepancy_note ? <> Discrepancy action: {r.discrepancy_note}.</> : null}{r.qa_note ? <> QA note: {r.qa_note}</> : null}
                 </div>
               </td></tr>
               <tr><td className="lbl">Electronic receipt complete</td><td>{r.received_at ? `${r.received_at} UTC` : ""}</td><td className="lbl">Record #</td><td>{r.number}</td></tr>

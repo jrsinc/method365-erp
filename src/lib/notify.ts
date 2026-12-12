@@ -2,6 +2,7 @@
 // write: see CRM-CHANGES.md) with a link back to the ERP. The ERP never sends email.
 import "server-only";
 import { all, get, run } from "./db";
+import { roleHas } from "./roles";
 
 export type Person = { id: string; name: string };
 
@@ -18,6 +19,13 @@ export function setWatchers(key: WatchKey, ids: string[]) {
   run("INSERT INTO erp_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, ids.join(","));
 }
 export const receivingWatchers = () => watchers("receiving_notify");
+
+/** Active users whose role grants QA (erp.qa); super admins only when no role does. */
+export function qaPeople(): string[] {
+  const users = all<{ id: string; role: string }>("SELECT id, role FROM users WHERE active = 1");
+  const qa = users.filter((u) => u.role !== "SUPER_ADMIN" && roleHas(u.role, "erp.qa")).map((u) => u.id);
+  return qa.length ? qa : users.filter((u) => u.role === "SUPER_ADMIN").map((u) => u.id);
+}
 export const setReceivingWatchers = (ids: string[]) => setWatchers("receiving_notify", ids);
 
 const erpUrl = (path: string) => `${(process.env.ERP_PUBLIC_URL ?? "").replace(/\/+$/, "")}${path}`;
