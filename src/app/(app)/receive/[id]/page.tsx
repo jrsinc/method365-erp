@@ -11,7 +11,7 @@ import { suggestLocations, itemZone } from "@/lib/inventory/stock";
 import { CARRIERS, STOCK_TYPES, VEHICLE_OK, YES_NO_NA } from "@/lib/inventory/constants";
 import { getErpSettings } from "@/lib/erp-settings";
 import { MEANINGS } from "@/lib/esign";
-import { addReceiptLine, linkReceiptPo, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
+import { addReceiptLines, linkReceiptPo, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
 import { Card, ESign, Empty, Field, Flash, PageHeader, Select, StatusBadge, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input, type SP } from "@/components/ui";
 import { Attachments } from "@/components/attachments";
 import { AddLine, type LineOption } from "./add-line";
@@ -222,7 +222,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
         <Card title="3. Scan each pack (DSCSA / EPCIS)">
           {!boxChecked ? <Empty>Check the outside of the box first (step 1), then open it and scan the packs one by one.</Empty>
             : <>{dscsa}{options.length === 0 ? <Empty>This PO has no product lines.</Empty>
-            : <AddLine key={lines.length} receiptId={id} lines={options} action={addReceiptLine} noPo={!r.po_id} initialCode={sp.code ? String(sp.code) : undefined}
+            : <AddLine key={lines.length} receiptId={id} lines={options} action={addReceiptLines} noPo={!r.po_id} initialCode={sp.code ? String(sp.code) : undefined}
                 epcis={Object.fromEntries(epcis.map((e) => [`${e.gtin}|${e.serial}`, e.lot ?? ""]))} />}</>}
         </Card>
       )}

@@ -285,22 +285,26 @@ export async function linkReceiptPo(fd: FormData) {
   done(back, `Linked to PO ${po.number}.`);
 }
 
-export async function addReceiptLine(fd: FormData) {
-  const user = await requirePerm("erp.receive");
-  const id = text(fd.get("receipt_id"));
-  const r = draftOr(id);
-  const back = page(id);
-  if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1), then open it and scan the products.");
-  const pickId = text(fd.get("po_item_id"));
+type LineInput = { po_item_id?: unknown; link_code?: unknown; gtin?: unknown; qty?: unknown; lot?: unknown; expiry?: unknown; mfg_date?: unknown; serials?: unknown; location_id?: unknown };
+class LineProblem extends Error {}
+function bad(msg: string): never { throw new LineProblem(msg); }
+const asEntry = (v: unknown) => (v == null ? null : String(v)) as FormDataEntryValue | null;
+
+/** Checks one line to add (PO line or product, codes, quantity left, lot, shelf life, serials, EPCIS, bin) and returns what to insert. */
+async function prepareLine(user: { id: string; email: string; name: string }, r: NonNullable<ReturnType<typeof getReceipt>>, raw: LineInput,
+  batch: { qty: Map<string, number>; serials: Set<string> }) {
+  const id = r.id;
+  const inp = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, asEntry(v)])) as Record<keyof LineInput, FormDataEntryValue | null>;
+  const pickId = text(inp.po_item_id);
   const line: RecvLine | undefined = r.po_id ? getPoLines(r.po_id).find((l) => l.id === pickId) : productLine(pickId);
-  if (!line) fail(back, r.po_id ? "Choose the PO line this product belongs to. A product that is not on the PO is a discrepancy: tell QA." : "Choose the product.");
-  if (!line.product_id) fail(back, "That PO line has no product from the product master. Fix the PO in the CRM first.");
+  if (!line) bad(r.po_id ? "Choose the PO line this product belongs to. A product that is not on the PO is a discrepancy: tell QA." : "Choose the product.");
+  if (!line.product_id) bad("That PO line has no product from the product master. Fix the PO in the CRM first.");
   // A code the person linked to this line (comparator / foreign pack): stored as the item's GTIN if it has none,
   // otherwise as an extra code. A code that belongs to another product is refused.
-  const linkCode = text(fd.get("link_code"), 40);
+  const linkCode = text(inp.link_code, 40);
   if (linkCode) {
     const other = get<{ product_id: string }>("SELECT product_id FROM erp_items WHERE gtin = ? UNION SELECT product_id FROM erp_item_codes WHERE code = ?", linkCode, linkCode);
-    if (other && other.product_id !== line.product_id) fail(back, `Code ${linkCode} already belongs to another product. This pack isn't ${line.product_name}: set it aside and tell QA.`);
+    if (other && other.product_id !== line.product_id) bad(`Code ${linkCode} already belongs to another product. This pack isn't ${line.product_name}: set it aside and tell QA.`);
     if (!other) {
       const cur = get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id);
       if (validGtin(linkCode) && !cur?.gtin) {
@@ -313,51 +317,51 @@ export async function addReceiptLine(fd: FormData) {
     }
   }
   // The first scan teaches the item its GTIN (matched to the PO line by NDC).
-  const scannedGtin = linkCode ? "" : text(fd.get("gtin"), 14);
+  const scannedGtin = linkCode ? "" : text(inp.gtin, 14);
   if (validGtin(scannedGtin)) {
     const cur = get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id);
     const owner = get<{ product_id: string }>("SELECT product_id FROM erp_items WHERE gtin = ?", scannedGtin);
-    if (owner && owner.product_id !== line.product_id) fail(back, `GTIN ${scannedGtin} belongs to another item. This pack isn't ${line.product_name}: set it aside and tell QA.`);
-    if (cur?.gtin && cur.gtin !== scannedGtin) fail(back, `This pack's GTIN ${scannedGtin} isn't the item's GTIN ${cur.gtin}. Check the product, or correct the item (Items).`);
+    if (owner && owner.product_id !== line.product_id) bad(`GTIN ${scannedGtin} belongs to another item. This pack isn't ${line.product_name}: set it aside and tell QA.`);
+    if (cur?.gtin && cur.gtin !== scannedGtin) bad(`This pack's GTIN ${scannedGtin} isn't the item's GTIN ${cur.gtin}. Check the product, or correct the item (Items).`);
     if (!cur) run("INSERT INTO erp_items(product_id, gtin, updated_by) VALUES (?,?,?)", line.product_id, scannedGtin, user.id);
     else if (!cur.gtin) run("UPDATE erp_items SET gtin = ?, updated_by = ?, updated_at = datetime('now') WHERE product_id = ?", scannedGtin, user.id, line.product_id);
     if (!cur?.gtin) await audit(user, "erp.item.gtin_learned", "erp_items", line.product_id, { gtin: scannedGtin, receipt: id });
   }
   const item = get<{ lot_controlled: number; serial_controlled: number; min_shelf_life_days: number | null }>("SELECT lot_controlled, serial_controlled, min_shelf_life_days FROM erp_items WHERE product_id = ?", line.product_id);
-  if (!item) fail(back, `Set up the item first (Items → ${line.product_name ?? "product"}): storage zone and GTIN.`);
+  if (!item) bad(`Set up the item first (Items → ${line.product_name ?? "product"}): storage zone and GTIN.`);
 
-  const qty = num(fd.get("qty"));
-  if (!(qty > 0)) fail(back, "Enter the quantity received.");
-  const inDraft = line.id ? get<{ q: number }>("SELECT COALESCE(SUM(qty),0) q FROM erp_receipt_lines WHERE receipt_id = ? AND po_item_id = ?", id, line.id)!.q : 0;
+  const qty = num(inp.qty);
+  if (!(qty > 0)) bad("Enter the quantity received.");
+  const inDraft = line.id ? get<{ q: number }>("SELECT COALESCE(SUM(qty),0) q FROM erp_receipt_lines WHERE receipt_id = ? AND po_item_id = ?", id, line.id)!.q + (batch.qty.get(line.id) ?? 0) : 0;
   const remaining = line.quantity - line.received - inDraft;
-  if (qty > remaining) fail(back, `Only ${remaining} left to receive on this PO line (ordered ${line.quantity}). Extra quantity is a discrepancy: tell QA.`);
+  if (qty > remaining) bad(`Only ${remaining} left to receive on this PO line (ordered ${line.quantity}). Extra quantity is a discrepancy: tell QA.`);
 
-  const lot = text(fd.get("lot"), 40);
-  const expiry = text(fd.get("expiry"), 10) || null;
-  const mfg = text(fd.get("mfg_date"), 10) || null;
-  if (item.lot_controlled && !lot) fail(back, "Enter or scan the lot / batch number.");
-  if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) fail(back, "Expiry must be a date.");
-  if (item.lot_controlled && !expiry) fail(back, "Enter or scan the expiry date.");
+  const lot = text(inp.lot, 40);
+  const expiry = text(inp.expiry, 10) || null;
+  const mfg = text(inp.mfg_date, 10) || null;
+  if (item.lot_controlled && !lot) bad("Enter or scan the lot / batch number.");
+  if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) bad("Expiry must be a date.");
+  if (item.lot_controlled && !expiry) bad("Enter or scan the expiry date.");
   const minDays = item.min_shelf_life_days ?? getErpSettings().default_min_shelf_life_days;
   const left = daysUntil(expiry);
   if (left != null && left < minDays) {
     await audit(user, "erp.receipt.line.denied", "erp_receipts", id, { reason: `short shelf life ${left} days < ${minDays}`, lot, expiry });
-    fail(back, `Lot ${lot} expires in ${left} days; the minimum at receipt is ${minDays} days. Keep the goods apart and tell QA.`);
+    bad(`Lot ${lot} expires in ${left} days; the minimum at receipt is ${minDays} days. Keep the goods apart and tell QA.`);
   }
 
-  const serials = text(fd.get("serials"), 20000).split(/[\s,]+/).filter(Boolean);
+  const serials = text(inp.serials, 20000).split(/[\s,]+/).filter(Boolean);
   // Serial numbers are recorded when scanned (optional): never more than the quantity, never twice.
   if (serials.length) {
-    if (serials.length > qty) fail(back, `${serials.length} serial numbers scanned but the quantity is ${qty}. Correct the quantity or clear the extra serials.`);
-    if (new Set(serials).size !== serials.length) fail(back, "The same serial number was scanned twice.");
+    if (serials.length > qty) bad(`${serials.length} serial numbers scanned but the quantity is ${qty}. Correct the quantity or clear the extra serials.`);
+    if (new Set(serials).size !== serials.length) bad("The same serial number was scanned twice.");
     const used = all<{ serials: string }>("SELECT serials FROM erp_receipt_lines WHERE product_id = ? AND serials IS NOT NULL", line.product_id)
       .flatMap((x) => JSON.parse(x.serials) as string[]);
-    const dup = serials.find((s) => used.includes(s));
-    if (dup) fail(back, `Serial ${dup} has already been received. Tell QA (possible duplicate or falsified pack).`);
+    const dup = serials.find((s) => used.includes(s) || batch.serials.has(s));
+    if (dup) bad(`Serial ${dup} has already been received. Tell QA (possible duplicate or falsified pack).`);
   }
 
   // DSCSA: when the EPCIS file is loaded, every scanned serial must be in it, with the same lot.
-  const gtin = (validGtin(text(fd.get("gtin"), 14)) ? text(fd.get("gtin"), 14) : null) ?? get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id)?.gtin ?? null;
+  const gtin = (validGtin(text(inp.gtin, 14)) ? text(inp.gtin, 14) : null) ?? get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", line.product_id)?.gtin ?? null;
   const epcisCount = get<{ n: number }>("SELECT COUNT(*) n FROM erp_epcis_items WHERE receipt_id = ?", id)!.n;
   if (epcisCount && serials.length) {
     const known = new Map(all<{ serial: string; lot: string | null }>("SELECT serial, lot FROM erp_epcis_items WHERE receipt_id = ? AND gtin = ?", id, gtin ?? "").map((x) => [x.serial, x.lot]));
@@ -365,32 +369,87 @@ export async function addReceiptLine(fd: FormData) {
     const wrongLot = serials.filter((x) => known.has(x) && known.get(x) && lot && known.get(x) !== lot);
     if (notIn.length || wrongLot.length) {
       await audit(user, "erp.receipt.epcis.mismatch", "erp_receipts", id, { product: line.product_name, lot, not_in_epcis: notIn, wrong_lot: wrongLot });
-      fail(back, notIn.length
+      bad(notIn.length
         ? `Serial ${notIn.join(", ")} is not in the EPCIS file for this shipment. Possible suspect product (DSCSA): set it aside in quarantine and tell QA.`
         : `Serial ${wrongLot.join(", ")}: the EPCIS file says lot ${known.get(wrongLot[0])}, the pack says ${lot}. Set it aside and tell QA.`);
     }
   }
 
-  const locationId = text(fd.get("location_id"));
+  const locationId = text(inp.location_id);
   const problem = putawayProblem(line.product_id, getLocation(locationId), "Quarantine", id);
-  if (problem) fail(back, problem);
+  if (problem) bad(problem);
 
+
+  return { line, lot, expiry, mfg, qty, serials, locationId };
+}
+
+/** Inserts prepared lines (one transaction). */
+function insertLines(r: NonNullable<ReturnType<typeof getReceipt>>, plans: Awaited<ReturnType<typeof prepareLine>>[]) {
   const po = getPo(r.po_id);
-  try {
-    tx(() => {
-      const lid = lot ? lotId(line.product_id!, lot, expiry, mfg) : null;
+  tx(() => {
+    for (const p of plans) {
+      const lid = p.lot ? lotId(p.line.product_id!, p.lot, p.expiry, p.mfg) : null;
       run(
         "INSERT INTO erp_receipt_lines(id, receipt_id, po_item_id, product_id, lot_id, qty, unit_cost, currency, location_id, serials) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        newId(), id, line.id, line.product_id, lid, qty, line.unit_price, po?.currency ?? null, locationId, serials.length ? JSON.stringify(serials) : null,
+        newId(), r.id, p.line.id, p.line.product_id, lid, p.qty, p.line.unit_price, po?.currency ?? null, p.locationId, p.serials.length ? JSON.stringify(p.serials) : null,
       );
-    });
+    }
+  });
+}
+
+export async function addReceiptLine(fd: FormData) {
+  const user = await requirePerm("erp.receive");
+  const id = text(fd.get("receipt_id"));
+  const r = draftOr(id);
+  const back = page(id);
+  if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1), then open it and scan the products.");
+  let plan: Awaited<ReturnType<typeof prepareLine>>;
+  try {
+    plan = await prepareLine(user, r, Object.fromEntries(["po_item_id", "link_code", "gtin", "qty", "lot", "expiry", "mfg_date", "serials", "location_id"].map((k) => [k, fd.get(k)])),
+      { qty: new Map(), serials: new Set() });
+    insertLines(r, [plan]);
   } catch (e) {
-    if (e instanceof StockError) fail(back, e.message);
+    if (e instanceof LineProblem || e instanceof StockError) fail(back, e.message);
     throw e;
   }
+  const { line, lot, expiry, qty, locationId } = plan;
   await audit(user, "erp.receipt.line.add", "erp_receipts", id, { product: line.product_name, lot, expiry, qty, location: locationId });
   revalidatePath(back);
   done(back, `Added ${qty} × ${line.product_name}${lot ? `, lot ${lot}` : ""}.`);
+}
+
+/** Adds every scanned group (product + lot) at once. All are checked first: if one is wrong, none is added. */
+export async function addReceiptLines(fd: FormData) {
+  const user = await requirePerm("erp.receive");
+  const id = text(fd.get("receipt_id"));
+  const r = draftOr(id);
+  const back = page(id);
+  if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1), then open it and scan the products.");
+  let groups: LineInput[];
+  try { groups = JSON.parse(text(fd.get("batch"), 500000) || "[]"); } catch { groups = []; }
+  if (!Array.isArray(groups) || !groups.length) fail(back, "Nothing scanned yet.");
+  if (groups.length > 200) fail(back, "Too many lines at once: add them in parts of 200.");
+  const batch = { qty: new Map<string, number>(), serials: new Set<string>() };
+  const plans: Awaited<ReturnType<typeof prepareLine>>[] = [];
+  for (const [i, g] of groups.entries()) {
+    try {
+      const p = await prepareLine(user, r, g, batch);
+      plans.push(p);
+      if (p.line.id) batch.qty.set(p.line.id, (batch.qty.get(p.line.id) ?? 0) + p.qty);
+      for (const sn of p.serials) batch.serials.add(sn);
+    } catch (e) {
+      if (e instanceof LineProblem) fail(back, `Line ${i + 1}: ${e.message} Nothing was added: fix it in the list and add again.`);
+      throw e;
+    }
+  }
+  try { insertLines(r, plans); } catch (e) {
+    if (e instanceof StockError) fail(back, e.message);
+    throw e;
+  }
+  const units = plans.reduce((a, p) => a + p.qty, 0);
+  await audit(user, "erp.receipt.line.add", "erp_receipts", id, { batch: plans.map((p) => ({ product: p.line.product_name, lot: p.lot, expiry: p.expiry, qty: p.qty, serials: p.serials.length, location: p.locationId })) });
+  revalidatePath(back);
+  done(back, `Added ${plans.length} line(s), ${units} pack(s): ${plans.map((p) => `${p.qty} × ${p.line.product_name}${p.lot ? ` lot ${p.lot}` : ""}`).join("; ")}.`);
 }
 
 export async function removeReceiptLine(fd: FormData) {

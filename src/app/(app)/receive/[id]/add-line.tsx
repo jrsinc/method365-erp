@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ScanInput } from "@/components/scanner";
 import { parseGs1, ndcMatches } from "@/lib/gs1";
 import { daysUntil } from "@/lib/dates";
@@ -14,104 +14,97 @@ export type LineOption = {
 
 const field = "min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-base outline-none focus:border-accent focus:ring-2 focus:ring-accent/30";
 
+type Group = {
+  key: string; lineId: string; linkCode: string; gtin: string; lot: string; expiry: string; mfg: string; qty: string;
+  serials: string[]; bin: string; warn: string | null;
+};
+
 /**
- * Open the box and scan the packs one by one: the first scan fills in the PO line, lot and expiry; each further scan of
- * the same lot counts one more pack (or adds its serial number). Then pick the bin and add the line.
- * epcis: "gtin|serial" → lot from the supplier's EPCIS file, for an instant check (the server checks again).
+ * Open the box and scan every pack, as fast as you like (camera stays on; a handheld scanner works too). Each scan
+ * lands in a list grouped by product + lot: the count goes up and the serial is kept. Check the list, then add all
+ * the lines with one tap. The server checks everything again (PO quantity, shelf life, serials, EPCIS, bins).
+ * epcis: "gtin|serial" → lot from the supplier's EPCIS file, for an instant check.
  */
 export function AddLine({ receiptId, lines, action, initialCode, epcis = {}, noPo = false }: {
   noPo?: boolean;
   receiptId: string; lines: LineOption[]; action: (fd: FormData) => void; initialCode?: string; epcis?: Record<string, string>;
 }) {
-  const [lineId, setLineId] = useState(lines.length === 1 ? lines[0].id : "");
-  const [lot, setLot] = useState("");
-  const [expiry, setExpiry] = useState("");
-  const [mfg, setMfg] = useState("");
-  const [qty, setQty] = useState<string>("");
-  const [serials, setSerials] = useState<string[]>([]);
-  const [gtin, setGtin] = useState("");
-  const [note, setNote] = useState<string | null>(null);
-  // A code not known for any line yet (comparator or foreign pack): the person picks the line, and the code is
-  // linked to that product when the line is added.
-  const [linkCode, setLinkCode] = useState("");
+  const [groups, setGroups] = useState<Group[]>([]);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  const line = useMemo(() => lines.find((l) => l.id === lineId) ?? null, [lines, lineId]);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const byId = (id: string) => lines.find((l) => l.id === id) ?? null;
+  // Scans arrive faster than React re-renders: work on a ref, then publish.
+  const ref = useRef<Group[]>([]);
+  // The list is kept in this tab while adding: if the server refuses it (err=…), it comes back to be fixed.
+  const store = `m365-scan-${receiptId}`;
+  const publish = (g: Group[]) => {
+    ref.current = g;
+    setGroups(g);
+    try { if (g.length) sessionStorage.setItem(store, JSON.stringify(g)); else sessionStorage.removeItem(store); } catch { /* private mode */ }
+  };
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(store);
+      if (saved && new URLSearchParams(location.search).has("err")) {
+        const g = JSON.parse(saved) as Group[];
+        ref.current = g;
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setGroups(g);
+      } else sessionStorage.removeItem(store);
+    } catch { /* ignore */ }
+  }, [store]);
+  const update = (key: string, patch: Partial<Group>) => publish(ref.current.map((g) => (g.key === key ? { ...g, ...patch } : g)));
 
   const onScan = useCallback((code: string) => {
     const g = parseGs1(code);
+    const cur = ref.current;
+    const known = (c?: string) => (c ? lines.find((l) => l.gtin === c || l.codes.includes(c)) : undefined);
     let match: LineOption | undefined;
-    const known = (code?: string) => !!code && lines.find((l) => l.gtin === code || l.codes.includes(code));
     if (g.gtin || g.nhrn) {
-      match = known(g.gtin) || known(g.nhrn) || lines.find((l) => (!l.gtin || l.gtin === g.gtin) && (ndcMatches(g, l.ndc) || (!!g.nhrn && ndcMatches({ plain: g.nhrn }, l.ndc)) || (!!g.nhrn && l.material === g.nhrn))) || undefined;
-      if (!match) {
-        // Unknown code: keep what was read (lot, expiry, serial), ask which PO line it is, and say what FDA knows.
-        const code = g.gtin ?? g.nhrn!;
-        setLinkCode(code);
-        setGtin(g.gtin ?? "");
-        if (g.lot) setLot(g.lot);
-        if (g.expiry) setExpiry(g.expiry);
-        if (g.serial) setSerials((s0) => (s0.includes(g.serial!) ? s0 : [...s0, g.serial!]));
-        setQty((q) => q || "1");
-        setNote(null);
-        setMsg({ kind: "err", text: noPo ? `Code ${code} isn't linked to a product yet. Choose the product below (check the name on the pack): the code is linked when you add it.` : `Code ${code} isn't linked to a product on this PO yet. If this pack IS one of the PO lines (check the name on the pack), choose the line below: the code is linked when you add it. Otherwise set it aside and tell QA.` });
-        lookupCode(code).then((info) => { if (info) setNote(info); }).catch(() => {});
-        return;
-      }
+      match = known(g.gtin) || known(g.nhrn) || lines.find((l) => (!l.gtin || l.gtin === g.gtin) && (ndcMatches(g, l.ndc) || (!!g.nhrn && ndcMatches({ plain: g.nhrn }, l.ndc)) || (!!g.nhrn && l.material === g.nhrn)));
     } else if (g.plain) {
       const digits = g.plain.replace(/\D/g, "");
-      match = known(g.plain) || lines.find((l) => (digits && ndcMatches({ plain: g.plain }, l.ndc)) || (l.material && l.material === g.plain)) || undefined;
+      match = known(g.plain) || lines.find((l) => (digits && ndcMatches({ plain: g.plain }, l.ndc)) || (l.material && l.material === g.plain));
       if (!match) {
-        // A second scan of only a serial for the current line (serialised items).
-        if (line) { setSerials((s) => (s.includes(g.plain!) ? s : [...s, g.plain!])); return; }
+        // Only a serial (second label on serialised packs): goes with the last group scanned.
+        const last = cur[cur.length - 1];
+        if (last && !last.serials.includes(g.plain)) { update(last.key, { serials: [...last.serials, g.plain] }); return; }
         setMsg({ kind: "err", text: noPo ? `"${g.plain}" doesn't match any product.` : `"${g.plain}" doesn't match any line on this PO.` });
         return;
       }
-    }
-    if (!match) return;
-    setLinkCode("");
-    setGtin(g.gtin ?? "");
-    setNote(g.linear ? "This is the long (UPC) barcode: it has no lot, expiry or serial. Scan the square 2D code on the pack, or type the lot and expiry."
-      : g.guessed ? "The scanner didn't send the separator between fields: check the lot and serial below are right." : null);
-    // A different product or lot starts a new line: one line per product + lot.
-    const sameBatch = match.id === lineId && (!g.lot || g.lot === lot);
-    if (!sameBatch) { setSerials([]); setQty(""); }
+    } else return;
+
     const hasEpcis = Object.keys(epcis).length > 0;
     if (hasEpcis && g.serial && g.gtin) {
       const k = `${g.gtin}|${g.serial}`;
-      if (!(k in epcis)) {
-        setMsg({ kind: "err", text: `Serial ${g.serial} is NOT in the EPCIS file. Possible suspect product (DSCSA): set this pack aside and tell QA.` });
-        return;
-      }
-      if (epcis[k] && g.lot && epcis[k] !== g.lot) {
-        setMsg({ kind: "err", text: `EPCIS says lot ${epcis[k]} for serial ${g.serial}, the pack says ${g.lot}. Set it aside and tell QA.` });
-        return;
-      }
+      if (!(k in epcis)) { setMsg({ kind: "err", text: `Serial ${g.serial} is NOT in the EPCIS file. Possible suspect product (DSCSA): set this pack aside and tell QA.` }); return; }
+      if (epcis[k] && g.lot && epcis[k] !== g.lot) { setMsg({ kind: "err", text: `EPCIS says lot ${epcis[k]} for serial ${g.serial}, the pack says ${g.lot}. Set it aside and tell QA.` }); return; }
     }
-    setLineId(match.id);
-    if (g.lot) setLot(g.lot);
-    if (g.expiry) setExpiry(g.expiry);
-    if (g.mfgDate) setMfg(g.mfgDate);
-    // Every pack scan counts one more pack; its serial (if the code has one) is recorded too. Scanning serials is
-    // optional: the quantity can also be typed.
-    let dupSerial = false;
-    if (g.serial) {
-      const base = sameBatch ? serials : [];
-      dupSerial = base.includes(g.serial);
-      if (!dupSerial) {
-        setSerials([...base, g.serial]);
-        setQty((q) => (sameBatch && q ? String(Number(q) + 1) : "1"));
-      }
-    } else if (g.count) setQty(String(g.count));
-    else if (g.sscc && match.units_per_case) setQty(String(match.units_per_case));
-    else setQty((q) => (sameBatch && q ? String(Number(q) + 1) : "1"));
-    if (dupSerial) { setMsg({ kind: "err", text: `Serial ${g.serial} is already scanned. Same pack twice?` }); return; }
+    if (g.serial && cur.some((x) => x.serials.includes(g.serial!))) { setMsg({ kind: "err", text: `Serial ${g.serial} is already scanned. Same pack twice?` }); return; }
+
+    const unknownCode = match ? "" : (g.gtin ?? g.nhrn ?? "");
+    const key = `${match?.id ?? `code:${unknownCode}`}|${g.lot ?? ""}|${g.expiry ?? ""}`;
+    const add = g.serial ? 1 : g.count ? g.count : g.sscc && match?.units_per_case ? match.units_per_case : 1;
+    const ex = cur.find((x) => x.key === key);
     const left = daysUntil(g.expiry);
-    if (left != null && left < match.min_shelf_life_days) {
-      setMsg({ kind: "err", text: `Short expiry: ${left} days left, minimum ${match.min_shelf_life_days}. Set aside and tell QA.` });
+    const warn = match && left != null && left < match.min_shelf_life_days ? `Short expiry: ${left} days left, minimum ${match.min_shelf_life_days}. Set these aside and tell QA.` : null;
+    if (ex) {
+      update(key, { qty: String(Number(ex.qty || 0) + add), serials: g.serial ? [...ex.serials, g.serial] : ex.serials });
     } else {
-      setMsg({ kind: "ok", text: `✓ ${match.name}${g.lot ? ` · lot ${g.lot}` : ""}${g.expiry ? ` · exp ${g.expiry}` : ""}${g.serial ? ` · serial ${g.serial}` : ""}${hasEpcis && g.serial ? " · in EPCIS ✓" : ""}` });
+      publish([...cur, {
+        key, lineId: match?.id ?? "", linkCode: unknownCode, gtin: g.gtin ?? "", lot: g.lot ?? "", expiry: g.expiry ?? "", mfg: g.mfgDate ?? "",
+        qty: String(add), serials: g.serial ? [g.serial] : [], bin: match?.bins[0]?.id ?? "", warn,
+      }]);
+      if (!match) lookupCode(unknownCode).then((info) => { if (info) setNote(`${unknownCode}: ${info}`); }).catch(() => {});
     }
-  }, [lines, lineId, line, lot, serials, epcis, noPo]);
+    setNote(g.linear ? "That was the long (UPC) barcode: it has no lot, expiry or serial. Scan the square 2D code, or type lot and expiry in the list."
+      : g.guessed ? "The scanner didn't send the separator between fields: check lot and serial in the list." : null);
+    setMsg(match
+      ? { kind: warn ? "err" : "ok", text: warn ?? `✓ ${match.name}${g.lot ? ` · lot ${g.lot}` : ""}${g.serial ? ` · serial ${g.serial}` : ""}${hasEpcis && g.serial ? " · in EPCIS ✓" : ""}` }
+      : { kind: "err", text: `Code ${unknownCode} isn't linked to ${noPo ? "a product" : "a line on this PO"} yet: choose it in the list (check the name on the pack). The code is linked when you add.` });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, epcis, noPo]);
 
   // A product scanned on the Receive page (to find its PO) counts as the first pack.
   const first = useRef(false);
@@ -119,71 +112,81 @@ export function AddLine({ receiptId, lines, action, initialCode, epcis = {}, noP
     if (initialCode && !first.current) { first.current = true; onScan(initialCode); }
   }, [initialCode, onScan]);
 
+  const totalPacks = groups.reduce((a, g) => a + (Number(g.qty) || 0), 0);
+  const batch = groups.map((g) => ({
+    po_item_id: g.lineId, link_code: g.linkCode, gtin: g.gtin, qty: g.qty, lot: g.lot, expiry: g.expiry, mfg_date: g.mfg, serials: g.serials.join(" "), location_id: g.bin,
+  }));
+  const ready = groups.length > 0 && groups.every((g) => g.lineId && Number(g.qty) > 0 && g.bin);
+
   return (
     <div className="space-y-3">
-      <ScanInput twoD onScan={onScan} placeholder="Scan the square 2D code on each pack" />
-      {line && Number(qty) > 0 && (
-        <p className="rounded-xl border-2 border-accent/40 bg-accent-soft/40 px-4 py-3 text-lg">
-          <b className="text-2xl">{qty}</b> pack(s) of <b>{line.name}</b>{lot ? <> · lot <b>{lot}</b></> : null} {line.ordered < 1e8 ? <> · {line.remaining} left on the PO.</> : null}
-          <span className="block text-sm text-ink-3">Keep scanning packs of this lot, then press “Add to receipt”. A different lot starts a new line.</span>
-        </p>
-      )}
+      <ScanInput twoD continuous onScan={onScan} placeholder="Scan the square 2D code on each pack" />
+      <p className="text-sm text-ink-3">Camera: it stays on. Hold the packs in view one after another (or several at once on Android) and press Stop when done. A handheld scanner works too: just keep scanning.</p>
       {note && <p role="note" className="rounded-xl bg-warn-soft px-4 py-3 font-medium text-warn">{note}</p>}
-      {msg && (
-        <p role="status" className={`rounded-xl px-4 py-3 font-medium ${msg.kind === "ok" ? "bg-good-soft text-good" : "bg-danger-soft text-danger"}`}>{msg.text}</p>
-      )}
-      <form action={action} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <input type="hidden" name="receipt_id" value={receiptId} />
-        <input type="hidden" name="gtin" value={gtin} />
-        <input type="hidden" name="link_code" value={linkCode} />
-        {linkCode && <p className="rounded-xl border-2 border-warn/50 px-4 py-3 sm:col-span-2 lg:col-span-3">Code <b className="font-mono">{linkCode}</b> will be linked to <b>{line?.name ?? "the line you choose"}</b> when you add this line.</p>}
-        <label className="block sm:col-span-2 lg:col-span-3">
-          <span className="mb-1 block text-sm font-semibold text-ink-2">{noPo ? "Product" : "PO line"}</span>
-          <select name="po_item_id" value={lineId} onChange={(e) => { setLineId(e.target.value); if (!linkCode) setSerials([]); }} required className={field}>
-            <option value="">Scan, or choose…</option>
-            {lines.map((l) => (
-              <option key={l.id} value={l.id} disabled={l.remaining <= 0}>
-                {l.name}{l.material ? ` (${l.material})` : ""} {l.ordered < 1e8 ? ` — ${l.remaining} of ${l.ordered} left` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        {line?.ready && <p className="rounded-xl bg-warn-soft px-4 py-3 text-warn sm:col-span-2 lg:col-span-3">{line.ready}</p>}
-        <label className="block">
-          <span className="mb-1 block text-sm font-semibold text-ink-2">Lot / batch {line?.po_lot ? <span className="font-normal text-ink-3">(PO says {line.po_lot})</span> : null}</span>
-          <input name="lot" value={lot} onChange={(e) => setLot(e.target.value)} required={line?.lot_controlled ?? true} className={field} autoComplete="off" />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-sm font-semibold text-ink-2">Expiry date</span>
-          <input name="expiry" type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} required={line?.lot_controlled ?? true} className={field} />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-sm font-semibold text-ink-2">Manufacturing date</span>
-          <input name="mfg_date" type="date" value={mfg} onChange={(e) => setMfg(e.target.value)} className={field} />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-sm font-semibold text-ink-2">Quantity</span>
-          <input name="qty" type="number" min={1} step="any" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} required className={field} />
-        </label>
-        <label className="block sm:col-span-1 lg:col-span-2">
-          <span className="mb-1 block text-sm font-semibold text-ink-2">Quarantine bin (yellow, right zone)</span>
-          <select name="location_id" required className={field} key={line?.id ?? "none"} defaultValue={line?.bins[0]?.id ?? ""}>
-            {!line?.bins.length && <option value="">{line ? "No matching quarantine bin: add one in Settings" : noPo ? "Choose the product first" : "Choose the PO line first"}</option>}
-            {line?.bins.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
-          </select>
-        </label>
-        {(line?.serial_controlled || serials.length > 0) && (
-          <div className="sm:col-span-2 lg:col-span-3">
-            <span className="mb-1 block text-sm font-semibold text-ink-2">Serial numbers scanned: {serials.length}{Number(qty) > 0 ? ` of ${qty}` : ""} <span className="font-normal text-ink-3">(optional: scan each pack to record all serials)</span></span>
-            <input type="hidden" name="serials" value={serials.join(" ")} />
-            <p className="min-h-12 rounded-xl border border-line bg-surface-2 p-3 font-mono text-sm">{serials.join(", ") || "Scan each pack."}</p>
-            {serials.length > 0 && <button type="button" onClick={() => setSerials([])} className="mt-2 text-sm font-medium text-accent">Clear serials</button>}
+      {msg && <p role="status" className={`rounded-xl px-4 py-3 font-medium ${msg.kind === "ok" ? "bg-good-soft text-good" : "bg-danger-soft text-danger"}`}>{msg.text}</p>}
+
+      {groups.length > 0 && (
+        <form action={action} onSubmit={() => setBusy(true)} className="space-y-3">
+          <input type="hidden" name="receipt_id" value={receiptId} />
+          <input type="hidden" name="batch" value={JSON.stringify(batch)} />
+          <p className="text-lg"><b className="text-2xl">{totalPacks}</b> pack(s) scanned in <b>{groups.length}</b> line(s) (one per product and lot).</p>
+          <ul className="space-y-3">
+            {groups.map((g, i) => {
+              const l = byId(g.lineId);
+              const over = l && l.ordered < 1e8 && Number(g.qty) > l.remaining;
+              return (
+                <li key={g.key} className={`rounded-xl border-2 p-3 ${g.warn || over || !g.lineId ? "border-danger/50" : "border-line"}`}>
+                  <div className="mb-2 flex flex-wrap items-center gap-2">
+                    <b>{i + 1}.</b>
+                    {l ? <b className="flex-1">{l.name}</b> : (
+                      <select value={g.lineId} onChange={(e) => { const nl = byId(e.target.value); update(g.key, { lineId: e.target.value, bin: nl?.bins[0]?.id ?? "" }); }} className={`${field} flex-1`} aria-label="Product">
+                        <option value="">{g.linkCode ? `Code ${g.linkCode}: which ${noPo ? "product" : "PO line"} is it?` : `Choose the ${noPo ? "product" : "PO line"}…`}</option>
+                        {lines.map((x) => <option key={x.id} value={x.id} disabled={x.remaining <= 0}>{x.name}{x.material ? ` (${x.material})` : ""}</option>)}
+                      </select>
+                    )}
+                    <button type="button" onClick={() => publish(ref.current.filter((x) => x.key !== g.key))} className="min-h-10 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger-soft">Remove</button>
+                  </div>
+                  {g.warn && <p className="mb-2 text-sm font-medium text-danger">{g.warn}</p>}
+                  {over && <p className="mb-2 text-sm font-medium text-danger">Only {l!.remaining} left on the PO line: extra packs are a discrepancy, tell QA.</p>}
+                  {l?.ready && <p className="mb-2 text-sm text-warn">{l.ready}</p>}
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                    <label className="block"><span className="text-xs font-semibold text-ink-2">Lot{l?.po_lot ? ` (PO: ${l.po_lot})` : ""}</span>
+                      <input value={g.lot} onChange={(e) => update(g.key, { lot: e.target.value })} className={field} autoComplete="off" /></label>
+                    <label className="block"><span className="text-xs font-semibold text-ink-2">Expiry</span>
+                      <input type="date" value={g.expiry} onChange={(e) => update(g.key, { expiry: e.target.value })} className={field} /></label>
+                    <label className="block"><span className="text-xs font-semibold text-ink-2">Mfg. date</span>
+                      <input type="date" value={g.mfg} onChange={(e) => update(g.key, { mfg: e.target.value })} className={field} /></label>
+                    <label className="block"><span className="text-xs font-semibold text-ink-2">Quantity</span>
+                      <input type="number" min={1} step="any" inputMode="decimal" value={g.qty} onChange={(e) => update(g.key, { qty: e.target.value })} className={field} /></label>
+                    <label className="block"><span className="text-xs font-semibold text-ink-2">Quarantine bin</span>
+                      <select value={g.bin} onChange={(e) => update(g.key, { bin: e.target.value })} className={field}>
+                        {!l?.bins.length && <option value="">{l ? "No matching bin (Settings)" : "Choose the product first"}</option>}
+                        {l?.bins.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
+                      </select></label>
+                  </div>
+                  {g.serials.length > 0 && (
+                    <details className="mt-2 text-sm"><summary className="cursor-pointer text-ink-2">{g.serials.length} serial number(s)</summary>
+                      <p className="mt-1 font-mono">{g.serials.join(", ")}</p></details>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <button disabled={!ready || busy} className="inline-flex min-h-14 items-center justify-center rounded-xl bg-accent px-6 text-lg font-semibold text-accent-ink disabled:opacity-50">
+              {busy ? "Adding…" : `Add all ${totalPacks} pack(s) to the receipt`}
+            </button>
+            <button type="button" onClick={() => { publish([]); setMsg(null); setNote(null); }} className="min-h-14 rounded-xl border border-line px-4 font-semibold hover:bg-surface-2">Clear list</button>
           </div>
-        )}
-        <div className="sm:col-span-2 lg:col-span-3">
-          <button className="inline-flex min-h-14 w-full items-center justify-center rounded-xl bg-accent px-6 text-lg font-semibold text-accent-ink sm:w-auto">Add to receipt</button>
-        </div>
-      </form>
+          {!ready && <p className="text-sm text-ink-3">Each line needs a product, a quantity and a bin.</p>}
+        </form>
+      )}
+
+      <details>
+        <summary className="cursor-pointer font-medium text-accent">No barcode? Add a line by hand</summary>
+        <button type="button" onClick={() => publish([...ref.current, { key: `hand:${Date.now()}`, lineId: lines.length === 1 ? lines[0].id : "", linkCode: "", gtin: "", lot: "", expiry: "", mfg: "", qty: "", serials: [], bin: lines.length === 1 ? lines[0].bins[0]?.id ?? "" : "", warn: null }])}
+          className="mt-2 min-h-12 rounded-xl border border-line px-4 font-semibold hover:bg-surface-2">+ Empty line</button>
+      </details>
     </div>
   );
 }
