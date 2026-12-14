@@ -6,6 +6,7 @@ export type NavItem = { href: string; label: string; perm: ErpPermission; icon: 
 export const NAV: NavItem[] = [
   { href: "/", label: "Home", perm: "erp.view", icon: "M3 11.5 12 4l9 7.5M5 10v10h5v-6h4v6h5V10" },
   { href: "/receive", label: "Receive", perm: "erp.receive", icon: "M12 3v12m0 0-4-4m4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" },
+  { href: "/returns", label: "Returns", perm: "erp.receive", icon: "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3" },
   { href: "/stock", label: "Stock", perm: "erp.view", icon: "M3 7.5 12 3l9 4.5v9L12 21l-9-4.5v-9ZM3 7.5l9 4.5 9-4.5M12 12v9" },
   { href: "/items", label: "Items", perm: "erp.view", icon: "M4 6h16M4 12h16M4 18h10" },
   { href: "/ship", label: "Ship", perm: "erp.ship", icon: "M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19a2 2 0 1 0 0-.01M17 19a2 2 0 1 0 0-.01" },

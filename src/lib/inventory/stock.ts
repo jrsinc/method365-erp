@@ -12,7 +12,7 @@ export type Location = {
 };
 export type StockRow = {
   id: string; product_id: string; lot_id: string | null; location_id: string; status: StockStatus; qty: number;
-  unit_cost: number | null; currency: string | null; received_at: string; receipt_line_id: string | null;
+  unit_cost: number | null; currency: string | null; received_at: string; receipt_line_id: string | null; return_line_id: string | null;
 };
 
 export const getLocation = (id: string) =>
@@ -44,7 +44,7 @@ const itemHazmat = (productId: string) => !!get<{ hazmat: number }>("SELECT hazm
  * Putaway rules (R8, OPS-004 5.9.8): bin colour vs status, temperature zone, hazmat, and two shipments never share a bin.
  * `receiptId` is the shipment the stock came in with. Returns the reason it's not allowed, or null.
  */
-export function putawayProblem(productId: string, loc: Location | null, status: StockStatus, receiptId?: string | null): string | null {
+export function putawayProblem(productId: string, loc: Location | null, status: StockStatus, receiptId?: string | null, returnId?: string | null): string | null {
   if (!loc) return "Choose a location.";
   if (!loc.active) return `Location ${loc.code} is not in use.`;
   const holds = LOCATION_KINDS[loc.kind]?.holds as readonly string[] | undefined;
@@ -60,7 +60,34 @@ export function putawayProblem(productId: string, loc: Location | null, status: 
         WHERE s.location_id = ? AND rl.receipt_id <> ? LIMIT 1`, loc.id, receiptId);
     if (other) return `${loc.code} already holds another shipment (${other.number ?? "another receipt"}). Two shipments must not share a bin.`;
   }
+  // SOP OPS-011 5.7–5.9: returned goods are kept physically apart from all other stock, one return per bin.
+  const ret = get<{ number: string; return_id: string }>(
+    `SELECT r.number, rl.return_id FROM erp_stock s JOIN erp_return_lines rl ON rl.id = s.return_line_id JOIN erp_returns r ON r.id = rl.return_id
+      WHERE s.location_id = ? AND (? IS NULL OR rl.return_id <> ?) LIMIT 1`, loc.id, returnId ?? null, returnId ?? null);
+  if (status === "Returned" || returnId) {
+    if (get("SELECT 1 FROM erp_stock WHERE location_id = ? AND return_line_id IS NULL LIMIT 1", loc.id))
+      return `${loc.code} holds other stock. Returned goods go in an empty returns bin, apart from everything else (SOP OPS-011).`;
+    if (ret) return `${loc.code} already holds another return (${ret.number}). Use a bin of its own.`;
+  } else if (ret) {
+    return `${loc.code} holds returned goods (${ret.number}). Returns are kept apart from other stock (SOP OPS-011).`;
+  }
   return null;
+}
+
+/** The return a stock row came back with. */
+export const returnOfStock = (stockId: string) =>
+  get<{ return_id: string }>("SELECT rl.return_id FROM erp_stock s JOIN erp_return_lines rl ON rl.id = s.return_line_id WHERE s.id = ?", stockId)?.return_id ?? null;
+
+/** Returned goods into a red returns bin (status Returned: never available to pick until a disposition says so). */
+export function returnStock(userId: string, p: { product_id: string; lot_id: string | null; location_id: string; qty: number; return_line_id: string; return_id: string }, ref: Ref) {
+  if (!(p.qty > 0)) throw new StockError("Quantity must be more than 0.");
+  const problem = putawayProblem(p.product_id, getLocation(p.location_id), "Returned", null, p.return_id);
+  if (problem) throw new StockError(problem);
+  run(
+    "INSERT INTO erp_stock(id, product_id, lot_id, location_id, status, qty, unit_cost, currency, received_at, receipt_line_id, return_line_id) VALUES (?,?,?,?,?,?,NULL,NULL,datetime('now'),NULL,?)",
+    newId(), p.product_id, p.lot_id, p.location_id, "Returned", p.qty, p.return_line_id,
+  );
+  movement(userId, "return", { product_id: p.product_id, lot_id: p.lot_id, unit_cost: null }, { loc: null, status: null }, { loc: p.location_id, status: "Returned" }, p.qty, ref);
 }
 
 /** The receipt (shipment) a stock row came in with. */
@@ -68,9 +95,9 @@ export const receiptOfStock = (stockId: string) =>
   get<{ receipt_id: string }>("SELECT rl.receipt_id FROM erp_stock s JOIN erp_receipt_lines rl ON rl.id = s.receipt_line_id WHERE s.id = ?", stockId)?.receipt_id ?? null;
 
 /** Locations an item may go to with that status, best first (same warehouse first). */
-export function suggestLocations(productId: string, status: StockStatus, warehouseId?: string | null, receiptId?: string | null) {
+export function suggestLocations(productId: string, status: StockStatus, warehouseId?: string | null, receiptId?: string | null, returnId?: string | null) {
   return listLocations({ activeOnly: true })
-    .filter((l) => !putawayProblem(productId, l, status, receiptId))
+    .filter((l) => !putawayProblem(productId, l, status, receiptId, returnId))
     .sort((a, b) => Number(b.warehouse_id === warehouseId) - Number(a.warehouse_id === warehouseId) || a.code.localeCompare(b.code));
 }
 
@@ -126,13 +153,15 @@ export function moveStock(userId: string, stockId: string, qty: number, toLocati
   if (!s) throw new StockError("That stock no longer exists.");
   if (!(qty > 0) || qty > s.qty) throw new StockError(`Quantity must be between 1 and ${s.qty}.`);
   if (toLocationId === s.location_id && toStatus === s.status) throw new StockError("Nothing to change: same location and status.");
+  // OPS-011 5.8: returned goods stay Returned, in the returns area, until the client's disposition is carried out.
+  if (s.status === "Returned" && toStatus !== "Returned") throw new StockError("Returned goods keep the status Returned until the client's disposition (destroy / store / return) is carried out.");
   if (reservedQty(s.id) > 0) reservedGuard(s.id, 0);
-  const problem = putawayProblem(s.product_id, getLocation(toLocationId), toStatus, receiptOfStock(s.id));
+  const problem = putawayProblem(s.product_id, getLocation(toLocationId), toStatus, receiptOfStock(s.id), returnOfStock(s.id));
   if (problem) throw new StockError(problem);
 
   const target = get<{ id: string }>(
-    `SELECT id FROM erp_stock WHERE product_id = ? AND lot_id IS ? AND location_id = ? AND status = ? AND receipt_line_id IS ? AND unit_cost IS ? AND id <> ?`,
-    s.product_id, s.lot_id, toLocationId, toStatus, s.receipt_line_id, s.unit_cost, s.id,
+    `SELECT id FROM erp_stock WHERE product_id = ? AND lot_id IS ? AND location_id = ? AND status = ? AND receipt_line_id IS ? AND return_line_id IS ? AND unit_cost IS ? AND id <> ?`,
+    s.product_id, s.lot_id, toLocationId, toStatus, s.receipt_line_id, s.return_line_id, s.unit_cost, s.id,
   );
   if (qty === s.qty && !target) {
     run("UPDATE erp_stock SET location_id = ?, status = ? WHERE id = ?", toLocationId, toStatus, s.id);
@@ -140,8 +169,8 @@ export function moveStock(userId: string, stockId: string, qty: number, toLocati
     run("UPDATE erp_stock SET qty = qty - ? WHERE id = ?", qty, s.id);
     if (target) run("UPDATE erp_stock SET qty = qty + ? WHERE id = ?", qty, target.id);
     else run(
-      "INSERT INTO erp_stock(id, product_id, lot_id, location_id, status, qty, unit_cost, currency, received_at, receipt_line_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-      newId(), s.product_id, s.lot_id, toLocationId, toStatus, qty, s.unit_cost, s.currency, s.received_at, s.receipt_line_id,
+      "INSERT INTO erp_stock(id, product_id, lot_id, location_id, status, qty, unit_cost, currency, received_at, receipt_line_id, return_line_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+      newId(), s.product_id, s.lot_id, toLocationId, toStatus, qty, s.unit_cost, s.currency, s.received_at, s.receipt_line_id, s.return_line_id,
     );
     run("DELETE FROM erp_stock WHERE id = ? AND qty = 0", s.id);
   }

@@ -89,3 +89,9 @@ export const RECEIPT_STATUSES = ["Draft", "Awaiting QA", "QA approved", "QA reje
 export const SUPPLIER_OK = ["Approved", "Active"];
 /** CRM purchase-order statuses that can be received against. */
 export const PO_OPEN = ["Sent", "Confirmed", "Partially received"];
+
+/** Returns (SOP OPS-010 / OPS-011, FRM/OPS/023). "Return Retention Storage" is printed twice on the form: listed once. */
+export const RETURN_PURPOSES = ["Return retention storage", "Specification of storage", "Packaging, relabeling", "Destruction", "Other"] as const;
+export const RETURN_MATERIAL_TYPES = ["Retention product return", "Study / investigational product"] as const;
+/** OPS-010 5: used, open, partially open and unused drug are kept and counted apart. */
+export const RETURN_USE_STATES = ["Unused", "Used", "Opened", "Partly used"] as const;

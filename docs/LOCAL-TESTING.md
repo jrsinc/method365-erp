@@ -147,3 +147,23 @@ BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another p
 
 Stop both servers, make a new copy of the database (step 1.1), delete `data/files`, start again and run
 `npm run seed:test`.
+
+## Returns (M6: SOP OPS-010 / OPS-011, FRM/OPS/023 and FRM/OPS/020)
+
+Menu **Returns** (permission `erp.receive`; QA inspection needs `erp.qa`).
+
+1. **New return notice**: client, original shipment (optional, for traceability), protocol, site, purpose. Nothing can be
+   received as a return without a notice (OPS-010 5.1).
+2. **Site's list** (form section 2): scan the packs or kits from the site's form, or add rows by hand.
+3. **Arrival** (section 3): delivery date, logger number and temperature, excursion, condition, spillage. Saving it
+   tells QA and starts the 7-working-day reconciliation clock (OPS-011 5.5); the list shows overdue returns in red.
+4. **Count** (section 4): scan every unit; state (unused / used / opened / partly used), sealed, damaged,
+   contaminated, red returns bin. Damaged or contaminated units need a remark and QA is told.
+5. **Reconciliation** (FRM/OPS/020): site's list against the count per product, lot and kit; lots not on the original
+   shipment are flagged. With a discrepancy or damage, remarks and "client informed" are required. Posting is
+   e-signed and puts the goods in the returns bin as **Returned** stock: never pickable, never in a bin with other stock,
+   and its status can't change until the client's disposition is carried out (next module, M7).
+6. **QA inspection** (four-eyes: not the person who counted) with the impact assessment, e-signed.
+7. **Client's disposition**: record when and how the client was asked (destroy / store / return).
+
+Print: **Print FRM/OPS/023 + 020** on the return page (both forms, with the e-signatures; one 020 row per kit).

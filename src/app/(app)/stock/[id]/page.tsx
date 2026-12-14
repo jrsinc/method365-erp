@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { requirePerm, can } from "@/lib/auth/dal";
 import { get } from "@/lib/db";
 import { getStockView, movements, MOVE_LABEL } from "@/lib/inventory/queries";
-import { listLocations, putawayProblem, getStock, receiptOfStock } from "@/lib/inventory/stock";
+import { listLocations, putawayProblem, getStock, receiptOfStock, returnOfStock } from "@/lib/inventory/stock";
 import { ADJUST_REASONS, type StockStatus } from "@/lib/inventory/constants";
 import { getErpSettings } from "@/lib/erp-settings";
 import { MEANINGS } from "@/lib/esign";
@@ -20,11 +20,13 @@ export default async function StockDetail({ params, searchParams }: { params: Pr
   if (!s) notFound();
   const raw = getStock(id)!;
   const receiptId = receiptOfStock(id);
+  const returnId = returnOfStock(id);
   const all = listLocations({ activeOnly: true });
-  const fits = (status: StockStatus) => all.filter((l) => l.id !== s.location_id || status !== s.status).filter((l) => !putawayProblem(s.product_id, l, status, receiptId));
+  const fits = (status: StockStatus) => all.filter((l) => l.id !== s.location_id || status !== s.status).filter((l) => !putawayProblem(s.product_id, l, status, receiptId, returnId));
   const moveTo = fits(s.status as StockStatus).filter((l) => l.id !== s.location_id);
-  const releaseTo = all.filter((l) => !putawayProblem(s.product_id, l, "Released", receiptId));
-  const holdTo = all.filter((l) => !putawayProblem(s.product_id, l, "Hold", receiptId));
+  const isReturn = s.status === "Returned";
+  const releaseTo = isReturn ? [] : all.filter((l) => !putawayProblem(s.product_id, l, "Released", receiptId, returnId));
+  const holdTo = isReturn ? [] : all.filter((l) => !putawayProblem(s.product_id, l, "Hold", receiptId, returnId));
   const pending = get<{ number: string; qty_after: number }>("SELECT number, qty_after FROM erp_adjustments WHERE stock_id = ? AND status = 'Pending approval'", id);
   const left = daysUntil(s.expiry);
   const hist = movements({ productId: s.product_id, lotId: s.lot_id, limit: 50 });
@@ -44,7 +46,7 @@ export default async function StockDetail({ params, searchParams }: { params: Pr
         <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-4">
           <div><dt className="text-sm text-ink-3">Quantity</dt><dd className="text-3xl font-semibold">{fmtQty(s.qty)} <span className="text-base font-normal">{s.uom ?? ""}</span></dd></div>
           <div><dt className="text-sm text-ink-3">Bin</dt><dd className="font-mono text-xl font-semibold">{s.warehouse_code} / {s.location_code}</dd><dd className="text-sm text-ink-3">{s.location_kind} · {s.zone}</dd></div>
-          <div><dt className="text-sm text-ink-3">Received</dt><dd>{s.received_at.slice(0, 10)}{s.receipt_id ? <> · <Link className="text-accent underline" href={`/receive/${s.receipt_id}`}>{s.receipt_number}</Link></> : null}</dd></div>
+          <div><dt className="text-sm text-ink-3">Received</dt><dd>{s.received_at.slice(0, 10)}{returnId ? <> · <Link className="text-accent underline" href={`/returns/${returnId}`}>return</Link></> : null}{s.receipt_id ? <> · <Link className="text-accent underline" href={`/receive/${s.receipt_id}`}>{s.receipt_number}</Link></> : null}</dd></div>
           <div><dt className="text-sm text-ink-3">Unit cost / value</dt><dd>{fmtMoney(s.unit_cost, s.currency)} / {s.unit_cost != null ? fmtMoney(s.unit_cost * s.qty, s.currency) : "—"}</dd></div>
         </dl>
       </Card>

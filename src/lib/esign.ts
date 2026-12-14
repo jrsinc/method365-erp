@@ -31,6 +31,8 @@ export const MEANINGS = {
   temp_release: "Area stock released after excursion by (QA)",
   temp_review_om: "Reviewed by Operation Manager",
   temp_review_qa: "Reviewed and approved by QA",
+  return_received: "Reconciliation receiving done by",
+  return_qa: "Checked and approved by (QA)",
 } as const;
 export type Meaning = keyof typeof MEANINGS;
 

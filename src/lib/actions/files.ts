@@ -10,6 +10,7 @@ import { safeNext } from "../auth/config";
 const ENTITIES: Record<string, (u: Parameters<typeof can>[0]) => boolean> = {
   erp_receipts: (u) => can(u, "erp.receive") || can(u, "erp.qa"),
   erp_shipments: (u) => can(u, "erp.ship") || can(u, "erp.qa"),
+  erp_returns: (u) => can(u, "erp.receive") || can(u, "erp.qa"),
 };
 
 export async function uploadFile(fd: FormData) {

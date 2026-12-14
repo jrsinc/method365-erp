@@ -51,7 +51,7 @@ export function erpPath(href: string | null): string | null {
   if (base && href.startsWith(base + "/")) return href.slice(base.length);
   try {
     const u = new URL(href);
-    return /^\/(receive|ship|stock|quality|items|temperature)\b/.test(u.pathname) ? u.pathname + u.search : null;
+    return /^\/(receive|returns|ship|stock|quality|items|temperature)\b/.test(u.pathname) ? u.pathname + u.search : null;
   } catch {
     return null;
   }

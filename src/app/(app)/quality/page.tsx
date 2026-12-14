@@ -4,6 +4,7 @@ import { all } from "@/lib/db";
 import { listReceipts } from "@/lib/inventory/receipts";
 import { searchStock } from "@/lib/inventory/queries";
 import { listShipments } from "@/lib/inventory/shipments";
+import { listReturns } from "@/lib/inventory/returns";
 import { MEANINGS } from "@/lib/esign";
 import { decideAdjustment } from "@/lib/actions/stock";
 import { Card, ESign, Empty, Field, Flash, PageHeader, StatusBadge, btnPrimary, fmtDate, fmtMoney, fmtQty, input, type SP } from "@/components/ui";
@@ -15,6 +16,7 @@ export default async function Quality({ searchParams }: { searchParams: Promise<
   const sp = await searchParams;
   const awaiting = listReceipts(["Awaiting QA"]);
   const toInspect = listShipments(["Picked"]);
+  const returns = listReturns(["Awaiting QA"]);
   const onHold = searchStock({ status: "Hold" });
   const quarantine = searchStock({ status: "Quarantine" });
   const adjustments = all<{ id: string; number: string; product: string; lot: string | null; location: string; qty_before: number; qty_after: number; value: number | null; currency: string | null; reason: string; reference: string | null; decision_note: string | null; requested_by: string; requester: string; requested_at: string }>(
@@ -27,7 +29,7 @@ export default async function Quality({ searchParams }: { searchParams: Promise<
 
   return (
     <div>
-      <PageHeader title="Quality" sub="Goods waiting for QA release, stock on hold and adjustments waiting for approval." />
+      <PageHeader title="Quality" sub="Goods waiting for QA release, returns to inspect, stock on hold and adjustments waiting for approval." />
       <Flash sp={sp} />
 
       <Card title={`Receipts waiting for QA (${awaiting.length})`}>
@@ -54,6 +56,22 @@ export default async function Quality({ searchParams }: { searchParams: Promise<
                 <Link href={`/ship/${s.id}`} className="flex min-h-16 items-center gap-3 rounded-xl border border-line px-4 py-3 hover:border-accent">
                   <span className="w-40 font-mono font-semibold">{s.number}</span>
                   <span className="flex-1">{s.so_number} · {s.customer} · {fmtQty(s.qty)} units</span>
+                  <span className="font-semibold text-accent">Inspect →</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card title={`Returns waiting for QA inspection (${returns.length})`}>
+        {returns.length === 0 ? <Empty>Nothing waiting.</Empty> : (
+          <ul className="grid gap-2">
+            {returns.map((r) => (
+              <li key={r.id}>
+                <Link href={`/returns/${r.id}`} className="flex min-h-16 items-center gap-3 rounded-xl border border-line px-4 py-3 hover:border-accent">
+                  <span className="w-40 font-mono font-semibold">{r.number}</span>
+                  <span className="flex-1">{r.client_name} · protocol {r.protocol} · site {r.site_id} · {fmtQty(r.received)} unit(s) counted</span>
                   <span className="font-semibold text-accent">Inspect →</span>
                 </Link>
               </li>

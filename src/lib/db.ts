@@ -335,6 +335,41 @@ function migrateErp(db: DatabaseSync) {
       if (!(db.prepare("SELECT 1 FROM pragma_table_info('erp_receipts') WHERE name = ?").get(col.split(" ")[0]))) db.exec(`ALTER TABLE erp_receipts ADD COLUMN ${col}`);
     }
   }
+  if (current < 9) {
+    db.exec(`
+      -- Returns from sites and clients (SOP OPS-010 / OPS-011; FRM/OPS/023 Clinical Supplies Return Form and
+      -- FRM/OPS/020 Return Reconciliation Log). The number (RET-…) is the return GRN.
+      CREATE TABLE IF NOT EXISTS erp_returns (
+        id TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'Notified',
+        warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id), account_id TEXT, shipment_id TEXT,
+        client_name TEXT, protocol TEXT, sponsor TEXT, site_id TEXT, site_name TEXT, pi_name TEXT, pharmacist TEXT,
+        site_address TEXT, contact_person TEXT, contact_details TEXT, email TEXT, phone TEXT,
+        purpose TEXT, purpose_other TEXT, material_type TEXT, storage_temp TEXT, shippers INTEGER, handling TEXT,
+        ship_date TEXT, waybill TEXT, carrier TEXT, notify_to TEXT,
+        delivery_date TEXT, shippers_received INTEGER, logger TEXT, logger_no TEXT, logger_temp TEXT,
+        excursion INTEGER, excursion_details TEXT, condition_ok INTEGER, spillage INTEGER, client_approval TEXT,
+        arrived_by TEXT, arrived_at TEXT, recon_due TEXT, recon_remarks TEXT, client_informed INTEGER,
+        received_by TEXT, received_at TEXT, qa_by TEXT, qa_at TEXT, qa_note TEXT,
+        disposition_asked_by TEXT, disposition_asked_at TEXT, disposition_ref TEXT, qa_told TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')), cancelled_by TEXT, cancelled_at TEXT, cancel_reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_returns_status ON erp_returns(status);
+
+      -- kind 'expected' = what the site says it sent (FRM/OPS/023 section 2);
+      -- kind 'received' = what was counted on arrival (section 4), each put away in a red returns bin.
+      CREATE TABLE IF NOT EXISTS erp_return_lines (
+        id TEXT PRIMARY KEY, return_id TEXT NOT NULL REFERENCES erp_returns(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+        product_id TEXT NOT NULL, lot TEXT, expiry TEXT, kit TEXT, qty REAL NOT NULL CHECK (qty > 0), use_state TEXT,
+        sealed INTEGER, damaged INTEGER, contaminated INTEGER, remark TEXT, location_id TEXT REFERENCES erp_locations(id), lot_id TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_return_lines_return ON erp_return_lines(return_id, kind);
+
+      INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('return', 'RET-');
+    `);
+    // Returned stock remembers the return line it came back with (like receipt_line_id for receipts).
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('erp_stock') WHERE name = 'return_line_id'").get()) db.exec("ALTER TABLE erp_stock ADD COLUMN return_line_id TEXT");
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }
