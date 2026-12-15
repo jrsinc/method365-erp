@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { requirePerm, can } from "@/lib/auth/dal";
 import { get } from "@/lib/db";
 import { getStockView, movements, MOVE_LABEL } from "@/lib/inventory/queries";
-import { listLocations, putawayProblem, getStock, receiptOfStock, returnOfStock } from "@/lib/inventory/stock";
+import { dispositionOf, listLocations, putawayProblem, getStock, receiptOfStock, returnOfStock } from "@/lib/inventory/stock";
 import { ADJUST_REASONS, type StockStatus } from "@/lib/inventory/constants";
 import { getErpSettings } from "@/lib/erp-settings";
 import { MEANINGS } from "@/lib/esign";
@@ -24,6 +24,8 @@ export default async function StockDetail({ params, searchParams }: { params: Pr
   const all = listLocations({ activeOnly: true });
   const fits = (status: StockStatus) => all.filter((l) => l.id !== s.location_id || status !== s.status).filter((l) => !putawayProblem(s.product_id, l, status, receiptId, returnId));
   const moveTo = fits(s.status as StockStatus).filter((l) => l.id !== s.location_id);
+  const onDisp = dispositionOf(id);
+  const locked = !!onDisp || s.status === "Pending destruction";
   const isReturn = s.status === "Returned";
   const releaseTo = isReturn ? [] : all.filter((l) => !putawayProblem(s.product_id, l, "Released", receiptId, returnId));
   const holdTo = isReturn ? [] : all.filter((l) => !putawayProblem(s.product_id, l, "Hold", receiptId, returnId));
@@ -51,7 +53,12 @@ export default async function StockDetail({ params, searchParams }: { params: Pr
         </dl>
       </Card>
 
-      {can(user, "erp.store") && (
+      {locked && (
+        <p className="mb-4 rounded-xl bg-danger-soft px-4 py-3 font-medium text-danger">
+          {onDisp ? <>This stock is on disposition record <Link className="underline" href={`/dispositions/${onDisp.id}`}>{onDisp.number}</Link>: it can only be handled there.</> : "Pending destruction: handled on its disposition record."}
+        </p>
+      )}
+      {!locked && can(user, "erp.store") && (
         <Card title="Move to another bin">
           {moveTo.length === 0 ? <p className="text-ink-3">No other bin fits this stock (status {s.status}, zone, shipment rule). Add bins in Settings.</p> : (
             <form action={moveStockAction} className="grid gap-3 sm:grid-cols-[8rem_1fr_1fr_auto] sm:items-end">
@@ -65,7 +72,7 @@ export default async function StockDetail({ params, searchParams }: { params: Pr
         </Card>
       )}
 
-      {can(user, "erp.qa") && (
+      {!locked && can(user, "erp.qa") && (
         <Card title="QA status">
           <form action={holdStockAction} className="grid gap-3 sm:grid-cols-2">
             <input type="hidden" name="stock_id" value={id} />
@@ -86,7 +93,7 @@ export default async function StockDetail({ params, searchParams }: { params: Pr
         </Card>
       )}
 
-      {can(user, "erp.adjust") && (
+      {!locked && can(user, "erp.adjust") && (
         <Card title="Adjust quantity">
           {pending ? <p className="text-warn">{pending.number} (to {pending.qty_after}) is waiting for approval.</p> : (
             <form action={requestAdjustment} className="grid gap-3 sm:grid-cols-2">

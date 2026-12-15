@@ -1,7 +1,7 @@
 // Safe to import from server and client code.
 
 /** Stock statuses (design rule R2: stock is born in Quarantine; only Released stock can be picked). */
-export const STOCK_STATUSES = ["Quarantine", "Released", "Hold", "Rejected", "Damaged", "Expired", "Returned"] as const;
+export const STOCK_STATUSES = ["Quarantine", "Released", "Hold", "Rejected", "Damaged", "Expired", "Returned", "Pending destruction"] as const;
 export type StockStatus = (typeof STOCK_STATUSES)[number];
 
 /**
@@ -15,7 +15,7 @@ export type StockStatus = (typeof STOCK_STATUSES)[number];
 export const LOCATION_KINDS = {
   Released: { colour: "Blue", label: "Store / ready to ship", code: "", css: "bg-blue-600 text-white", holds: ["Released"] },
   Quarantine: { colour: "Yellow", label: "Quarantine", code: "QRN", css: "bg-yellow-300 text-yellow-950", holds: ["Quarantine", "Hold"] },
-  Expired: { colour: "Red", label: "Rejected / expired / returns", code: "REJ", css: "bg-red-600 text-white", holds: ["Rejected", "Damaged", "Expired", "Returned"] },
+  Expired: { colour: "Red", label: "Rejected / expired / returns", code: "REJ", css: "bg-red-600 text-white", holds: ["Rejected", "Damaged", "Expired", "Returned", "Pending destruction"] },
 } as const satisfies Record<string, { colour: string; label: string; code: string; css: string; holds: readonly StockStatus[] }>;
 export type LocationKind = keyof typeof LOCATION_KINDS;
 export const LOCATION_KIND_NAMES = Object.keys(LOCATION_KINDS) as LocationKind[];
@@ -30,6 +30,10 @@ export const STATUS_CSS: Record<string, string> = {
   Damaged: "bg-red-100 text-red-900 ring-red-300",
   Expired: "bg-red-200 text-red-950 ring-red-400",
   Returned: "bg-red-100 text-red-900 ring-red-300",
+  "Pending destruction": "bg-red-600 text-white ring-red-700",
+  Destroyed: "bg-surface-2 text-ink-3 ring-line",
+  "Returned to customer": "bg-surface-2 text-ink-3 ring-line",
+  Approved: "bg-good-soft text-good ring-good/30",
 };
 /** What staff see for a status (Released stock is "in store"). */
 export const STATUS_LABEL: Record<string, string> = { Released: "Released · store" };
@@ -95,3 +99,11 @@ export const RETURN_PURPOSES = ["Return retention storage", "Specification of st
 export const RETURN_MATERIAL_TYPES = ["Retention product return", "Study / investigational product"] as const;
 /** OPS-010 5: used, open, partially open and unused drug are kept and counted apart. */
 export const RETURN_USE_STATES = ["Unused", "Used", "Opened", "Partly used"] as const;
+
+/** Disposition (SOP OPS-012, FRM/OPS/047): what the customer decides for each line. */
+export const DISPOSITIONS = ["Destroy", "Store", "Return"] as const;
+export type Disposition = (typeof DISPOSITIONS)[number];
+/** Stock that can go on a disposition record: it is already in a red bin (rejected, damaged, expired, returned). */
+export const DISPOSABLE_STATUSES = ["Returned", "Expired", "Rejected", "Damaged"] as const;
+/** Disposition attachment kinds (under 40 characters: the upload form's limit). */
+export const DISP_DOC = { approval: "Customer approval", legal: "Statutory / legal document", cert: "Vendor certificate of destruction" } as const;

@@ -370,6 +370,36 @@ function migrateErp(db: DatabaseSync) {
     // Returned stock remembers the return line it came back with (like receipt_line_id for receipts).
     if (!db.prepare("SELECT 1 FROM pragma_table_info('erp_stock') WHERE name = 'return_line_id'").get()) db.exec("ALTER TABLE erp_stock ADD COLUMN return_line_id TEXT");
   }
+  if (current < 10) {
+    db.exec(`
+      -- Disposition and destruction (SOP OPS-012; FRM/OPS/047 Customer Product Disposition Record and
+      -- FRM/OPS/009 Certificate of Destruction). One record per customer request; each line is one stock row.
+      CREATE TABLE IF NOT EXISTS erp_dispositions (
+        id TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'Draft',
+        warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id), account_id TEXT, return_id TEXT REFERENCES erp_returns(id),
+        client_name TEXT, protocol TEXT, notes TEXT,
+        customer_rep TEXT, approval_date TEXT, approval_ref TEXT,
+        prepared_by TEXT, prepared_at TEXT, verified_by TEXT, verified_at TEXT,
+        picked_by TEXT, picked_at TEXT, ops_checked_by TEXT, ops_checked_at TEXT, qa_by TEXT, qa_at TEXT,
+        vendor_id TEXT, legal_ref TEXT, dispatch_date TEXT, dispatch_ref TEXT, dispatched_by TEXT, dispatched_at TEXT,
+        cert_no TEXT, cert_date TEXT, remarks TEXT, cert_reviewed_by TEXT, cert_reviewed_at TEXT, cert_qa_by TEXT, cert_qa_at TEXT,
+        cod_sent_date TEXT, cod_sent_ref TEXT,
+        returned_date TEXT, returned_carrier TEXT, returned_waybill TEXT, returned_by TEXT, returned_at TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        closed_at TEXT, cancelled_by TEXT, cancelled_at TEXT, cancel_reason TEXT
+      );
+      CREATE TABLE IF NOT EXISTS erp_disposition_lines (
+        id TEXT PRIMARY KEY, disposition_id TEXT NOT NULL REFERENCES erp_dispositions(id) ON DELETE CASCADE,
+        stock_id TEXT NOT NULL, product_id TEXT NOT NULL, lot_id TEXT, location_id TEXT NOT NULL, status_from TEXT NOT NULL,
+        qty REAL NOT NULL CHECK (qty > 0), return_line_id TEXT, decision TEXT, done_at TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_disposition_lines_disp ON erp_disposition_lines(disposition_id);
+      CREATE INDEX IF NOT EXISTS idx_erp_disposition_lines_stock ON erp_disposition_lines(stock_id);
+
+      INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('disposition', 'DSP-');
+    `);
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

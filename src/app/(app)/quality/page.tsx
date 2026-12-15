@@ -5,6 +5,7 @@ import { listReceipts } from "@/lib/inventory/receipts";
 import { searchStock } from "@/lib/inventory/queries";
 import { listShipments } from "@/lib/inventory/shipments";
 import { listReturns } from "@/lib/inventory/returns";
+import { listDispositions } from "@/lib/inventory/dispositions";
 import { MEANINGS } from "@/lib/esign";
 import { decideAdjustment } from "@/lib/actions/stock";
 import { Card, ESign, Empty, Field, Flash, PageHeader, StatusBadge, btnPrimary, fmtDate, fmtMoney, fmtQty, input, type SP } from "@/components/ui";
@@ -17,6 +18,7 @@ export default async function Quality({ searchParams }: { searchParams: Promise<
   const awaiting = listReceipts(["Awaiting QA"]);
   const toInspect = listShipments(["Picked"]);
   const returns = listReturns(["Awaiting QA"]);
+  const destructions = listDispositions(["Approved"]).filter((d) => d.destroy && ((d.ops_checked_at && !d.qa_at) || (d.cert_reviewed_at && !d.cert_qa_at)));
   const onHold = searchStock({ status: "Hold" });
   const quarantine = searchStock({ status: "Quarantine" });
   const adjustments = all<{ id: string; number: string; product: string; lot: string | null; location: string; qty_before: number; qty_after: number; value: number | null; currency: string | null; reason: string; reference: string | null; decision_note: string | null; requested_by: string; requester: string; requested_at: string }>(
@@ -73,6 +75,22 @@ export default async function Quality({ searchParams }: { searchParams: Promise<
                   <span className="w-40 font-mono font-semibold">{r.number}</span>
                   <span className="flex-1">{r.client_name} · protocol {r.protocol} · site {r.site_id} · {fmtQty(r.received)} unit(s) counted</span>
                   <span className="font-semibold text-accent">Inspect →</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card title={`Destructions waiting for QA (${destructions.length})`}>
+        {destructions.length === 0 ? <Empty>Nothing waiting.</Empty> : (
+          <ul className="grid gap-2">
+            {destructions.map((d) => (
+              <li key={d.id}>
+                <Link href={`/dispositions/${d.id}`} className="flex min-h-16 items-center gap-3 rounded-xl border border-line px-4 py-3 hover:border-accent">
+                  <span className="w-40 font-mono font-semibold">{d.number}</span>
+                  <span className="flex-1">{d.client_name} · protocol {d.protocol} · {d.destroy} line(s) to destroy · {d.cert_reviewed_at ? "approve the certificate" : "verify and approve the destruction"}</span>
+                  <span className="font-semibold text-accent">Open →</span>
                 </Link>
               </li>
             ))}

@@ -33,6 +33,15 @@ export const MEANINGS = {
   temp_review_qa: "Reviewed and approved by QA",
   return_received: "Reconciliation receiving done by",
   return_qa: "Checked and approved by (QA)",
+  disp_prepared: "Prepared by (Project Manager)",
+  disp_verified: "Verified by (Warehouse member)",
+  destr_picked: "Material picked by (Operation)",
+  destr_verified: "Material verified by (Operation)",
+  destr_qa: "Verified and approved by (QA)",
+  destr_dispatched: "Handed to the destruction vendor by",
+  cod_reviewed: "Reviewed by (Operations)",
+  cod_approved: "Approved by (Quality Assurance)",
+  disp_returned: "Returned to the customer by (Operations)",
 } as const;
 export type Meaning = keyof typeof MEANINGS;
 

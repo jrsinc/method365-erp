@@ -167,3 +167,27 @@ Menu **Returns** (permission `erp.receive`; QA inspection needs `erp.qa`).
 7. **Client's disposition**: record when and how the client was asked (destroy / store / return).
 
 Print: **Print FRM/OPS/023 + 020** on the return page (both forms, with the e-signatures; one 020 row per kit).
+
+## Disposition and destruction (M7: SOP OPS-012, FRM/OPS/047 and FRM/OPS/009)
+
+Menu **Disposition**. Four-eyes needs three people: the local test copy has **ERP Test QA** (QA only) besides the
+warehouse and admin test users (see TEST-LOGINS.txt).
+
+1. **New disposition record**: from a return waiting for the client's disposition (button on the return, step 7), or
+   add any returned / expired / rejected / damaged stock from the red bins. Stock on an open record is locked: it can't
+   be moved, adjusted or re-statused anywhere else.
+2. **Customer's decision** per line: Destroy, Store or Return; the customer representative, date and reference of their
+   approval, and the approval itself attached as "Customer approval" (signed form or e-mail).
+3. **Prepared** (Project Manager, e-signed), then **verified** by another warehouse member (e-signed) or sent back.
+   Verifying carries out the decisions: Destroy → **Pending destruction** (stays in its red bin, never pickable);
+   Store → stays where it is and is free again; Return → waits to be shipped back.
+4. **Destruction** (FRM/OPS/009): picked by Operation → verified by a second Operation person → verified and approved
+   by QA (not either of them; QA can send it back) → handed to the vendor. Dispatch is blocked without an **approved**
+   CRM supplier as the destruction vendor and the statutory / legal documents (reference + attached file).
+5. **Certificate**: attach the vendor's certificate, enter its number and date, tick that it matches; the Operations
+   review (needs "Adjust stock") writes the stock off as **Destroyed**. QA (another person) approves the certificate,
+   then record when it was sent to the client and sponsor.
+6. **Return to customer**: ship date, carrier and waybill, e-signed (needs "Pick, pack and ship"); the stock leaves the
+   books. The record closes when every line is done, and the return it came from closes with it.
+
+Print: **Print FRM/OPS/047 + 009** on the record (047 portrait, 009 landscape with the certification statement).

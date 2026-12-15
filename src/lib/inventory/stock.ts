@@ -154,6 +154,7 @@ export function moveStock(userId: string, stockId: string, qty: number, toLocati
   if (!(qty > 0) || qty > s.qty) throw new StockError(`Quantity must be between 1 and ${s.qty}.`);
   if (toLocationId === s.location_id && toStatus === s.status) throw new StockError("Nothing to change: same location and status.");
   // OPS-011 5.8: returned goods stay Returned, in the returns area, until the client's disposition is carried out.
+  dispositionGuard(s.id);
   if (s.status === "Returned" && toStatus !== "Returned") throw new StockError("Returned goods keep the status Returned until the client's disposition (destroy / store / return) is carried out.");
   if (reservedQty(s.id) > 0) reservedGuard(s.id, 0);
   const problem = putawayProblem(s.product_id, getLocation(toLocationId), toStatus, receiptOfStock(s.id), returnOfStock(s.id));
@@ -184,6 +185,7 @@ export function setStockQty(userId: string, stockId: string, newQty: number, ref
   if (!(newQty >= 0)) throw new StockError("Quantity can't be negative.");
   const delta = newQty - s.qty;
   if (delta === 0) throw new StockError("The quantity is unchanged.");
+  dispositionGuard(s.id);
   reservedGuard(s.id, newQty);
   if (newQty === 0) run("DELETE FROM erp_stock WHERE id = ?", s.id);
   else run("UPDATE erp_stock SET qty = ? WHERE id = ?", newQty, s.id);
@@ -226,6 +228,45 @@ export function setStatusInPlace(userId: string, stockId: string, toStatus: "Hol
   if (!s) throw new StockError("That stock no longer exists.");
   const from = toStatus === "Hold" ? "Released" : "Hold";
   if (s.status !== from) throw new StockError(`Stock is ${s.status}, not ${from}.`);
+  dispositionGuard(s.id);
   run("UPDATE erp_stock SET status = ? WHERE id = ?", toStatus, s.id);
   movement(userId, type, s, { loc: s.location_id, status: s.status }, { loc: s.location_id, status: toStatus }, s.qty, ref);
+}
+
+/**
+ * Stock on a disposition record (SOP OPS-012) is locked: nothing may move, adjust or re-status it except the
+ * disposition itself. Lines decided "Store" are free again once the record is approved.
+ */
+export function dispositionOf(stockId: string) {
+  return get<{ id: string; number: string }>(
+    `SELECT d.id, d.number FROM erp_disposition_lines l JOIN erp_dispositions d ON d.id = l.disposition_id
+      WHERE l.stock_id = ? AND l.done_at IS NULL
+        AND (d.status IN ('Draft','Prepared') OR (d.status = 'Approved' AND l.decision IN ('Destroy','Return'))) LIMIT 1`, stockId) ?? null;
+}
+function dispositionGuard(stockId: string) {
+  const d = dispositionOf(stockId);
+  if (d) throw new StockError(`This stock is on disposition record ${d.number}: it can only be handled there.`);
+}
+
+/** Disposition approved "Destroy": the stock stays in its red bin and becomes Pending destruction (never pickable). */
+export function markPendingDestruction(userId: string, stockId: string, ref: Ref) {
+  const s = getStock(stockId);
+  if (!s) throw new StockError("Stock on the disposition no longer exists.");
+  if (s.status === "Pending destruction") return;
+  if (reservedQty(s.id) > 0) reservedGuard(s.id, 0);
+  run("UPDATE erp_stock SET status = 'Pending destruction' WHERE id = ?", s.id);
+  movement(userId, "disposition", s, { loc: s.location_id, status: s.status }, { loc: s.location_id, status: "Pending destruction" }, s.qty, ref);
+}
+
+/**
+ * Stock leaves the books after a disposition: destroyed (certificate of destruction reviewed, SOP OPS-012 5.14) or
+ * sent back to the customer. The ledger keeps the movement; the stock row goes.
+ */
+export function disposeStock(userId: string, stockId: string, qty: number, how: "destroy" | "return_to_customer", ref: Ref) {
+  const s = getStock(stockId);
+  if (!s) throw new StockError("Stock on the disposition no longer exists.");
+  if (how === "destroy" && s.status !== "Pending destruction") throw new StockError(`Stock is ${s.status}, not Pending destruction.`);
+  if (s.qty !== qty) throw new StockError(`The stock changed since it was put on the disposition (now ${s.qty}, was ${qty}).`);
+  run("DELETE FROM erp_stock WHERE id = ?", s.id);
+  movement(userId, how, s, { loc: s.location_id, status: s.status }, { loc: null, status: how === "destroy" ? "Destroyed" : null }, qty, ref);
 }

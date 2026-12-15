@@ -7,6 +7,7 @@ import { userName } from "@/lib/crm";
 import { activePeople } from "@/lib/notify";
 import { getReturn, getReturnLines, reconcile } from "@/lib/inventory/returns";
 import { getSignatures } from "@/lib/inventory/receipts";
+import { dispositionsOfReturn } from "@/lib/inventory/dispositions";
 import { suggestLocations } from "@/lib/inventory/stock";
 import { CARRIERS, YES_NO_NA } from "@/lib/inventory/constants";
 import { MEANINGS } from "@/lib/esign";
@@ -54,6 +55,7 @@ export default async function ReturnPage({ params, searchParams }: { params: Pro
   const photos = files.filter((x) => x.kind.startsWith("Box") && x.mime.startsWith("image/")).map((x) => ({ id: x.id, name: x.filename }));
   const canFiles = (canReceive && r.status !== "Cancelled") || can(user, "erp.qa");
   const left = r.status === "Receiving" ? daysUntil(r.recon_due) : null;
+  const disps = dispositionsOfReturn(id);
 
   // Products the ERP knows, with the free returns bins for each storage zone (worked out once per zone).
   const prods = all<{ id: string; name: string; material_id: string | null; gtin: string | null; lot_controlled: number; zone: string | null; hazmat: number }>(
@@ -240,11 +242,19 @@ export default async function ReturnPage({ params, searchParams }: { params: Pro
         </Card>
       )}
 
-      {r.status === "Awaiting disposition" && (
+      {(r.status === "Awaiting disposition" || disps.length > 0) && (
         <Card title="7. Client's disposition">
-          <p className="mb-3 text-sm text-ink-2">The goods stay in the returns area (status Returned, can&apos;t be picked) until the client says: destroy, store or return. Carrying out the disposition is the next module (FRM/OPS/047, FRM/OPS/009).</p>
+          <p className="mb-3 text-sm text-ink-2">The goods stay in the returns area (status Returned, can&apos;t be picked) until the client says: destroy, store or return. Record and carry out their answer on a disposition record (FRM/OPS/047, FRM/OPS/009).</p>
+          {disps.length > 0 && (
+            <ul className="mb-3 flex flex-wrap gap-2">
+              {disps.map((x) => <li key={x.id}><Link href={`/dispositions/${x.id}`} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-line px-3 font-semibold hover:border-accent">{x.number} <StatusBadge status={x.status} /></Link></li>)}
+            </ul>
+          )}
+          {r.status === "Awaiting disposition" && can(user, "erp.store") && !disps.some((x) => x.status !== "Closed" && x.status !== "Cancelled") && (
+            <Link href={`/dispositions/new?return=${id}`} className={`${btnPrimary} mb-3`}>Start the disposition record</Link>
+          )}
           {r.disposition_asked_at && <p className="mb-3"><b>Client asked</b> on {fmtDate(r.disposition_asked_at)} by {userName(r.disposition_asked_by)}: {r.disposition_ref}</p>}
-          {canReceive && (
+          {canReceive && r.status === "Awaiting disposition" && (
             <form action={recordDispositionAsked} className="grid gap-3 sm:grid-cols-3">
               <input type="hidden" name="id" value={id} />
               <Field label="Date the client was asked *"><input type="date" name="asked_date" defaultValue={r.disposition_asked_at ?? new Date().toISOString().slice(0, 10)} className={input} /></Field>
