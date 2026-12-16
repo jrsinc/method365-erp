@@ -571,11 +571,15 @@ export async function postReceipt(fd: FormData) {
   if (!lines.length) fail(back, "Add at least one line before posting.");
   if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1).");
   const is = receiptIssues(r);
-  const missing = [!r.carrier && "carrier", !r.logger && "data logger in the box (yes / no / N/A)", r.logger === "Yes" && !r.logger_no && "data logger number",
-    r.logger === "Yes" && r.logger_excursion == null && "logger shows an excursion? (yes / no)",
-    r.dn_matches == null && "delivery note matches the PO? (yes / no)",
-    is.discrepancy.length > 0 && !r.discrepancy_note && "what was done about the discrepancy (step 2)"].filter(Boolean);
-  if (missing.length) fail(back, `Fill in: ${missing.join(", ")}, then post.`);
+  // Each missing answer with the question that asks it: posting goes straight to that question.
+  const missing = ([
+    [!r.carrier, "carrier", "carrier"], [!r.logger, "data logger in the box (yes / no)", "logger"],
+    [r.logger === "Yes" && !r.logger_no, "data logger number", "logger_no"],
+    [r.logger === "Yes" && r.logger_excursion == null, "logger shows an excursion? (yes / no)", "logger_excursion"],
+    [!!r.po_id && r.dn_matches == null, "delivery note matches the PO? (yes / no)", "dn_matches"],
+    [is.discrepancy.length > 0 && !r.discrepancy_note, "what was done about the discrepancy", "discrepancy_note"],
+  ] as const).filter(([on]) => on);
+  if (missing.length) fail(`${back}?step=${missing[0][2]}`, `Answer this first: ${missing.map((m) => m[1]).join(", ")}. Then sign and post.`);
   if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: the receipt was not signed or posted.");
 
   let number = "";

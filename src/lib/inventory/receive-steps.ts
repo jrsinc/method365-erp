@@ -72,9 +72,13 @@ export function receiveSteps(r: StepReceipt, lineCount: number): ReceiveStep[] {
   return s.filter((x): x is ReceiveStep => !!x);
 }
 
-/** Step keys answered or skipped. Box steps count as answered once the box was checked (receipts started before). */
+/**
+ * Step keys answered or skipped. Box steps count as answered once the box was checked (receipts started before).
+ * A required question is answered only when its answer is saved: it can never be passed over on the way to posting.
+ */
 export function stepDone(r: StepReceipt, step: ReceiveStep) {
   if (step.kind === "post") return false;
+  if (step.field && !step.optional && step.kind !== "photos" && (r as unknown as Record<string, unknown>)[step.field] == null) return false;
   // Answered once a name replaces "Other" (choosing "Other" again asks again).
   if (step.key === "carrier_name") return r.carrier !== "Other";
   if (step.part === 0 && r.box_checked_at) return true;
