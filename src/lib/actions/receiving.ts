@@ -17,6 +17,7 @@ import { parseEpcis } from "../epcis";
 import { gtinFromNdc, validGtin } from "../gs1";
 import { zoneFromTempRequirement } from "../inventory/constants";
 import { notifyPeople, qaPeople, receivingWatchers, watchers } from "../notify";
+import { receiveSteps, stepDone } from "../inventory/receive-steps";
 
 /**
  * Items on a PO that the ERP doesn't know yet get an erp_items row, with the GTIN worked out from the NDC
@@ -128,6 +129,89 @@ export async function saveReceiptHeader(fd: FormData) {
   revalidatePath(page(id));
   const toldMsg = told.length ? ` QA told about: ${told.join(", ")}.` : "";
   done(back, (boxCheck ? (v.damage ? "Damage recorded: take photos. QA and the receiving team are told." : "Box OK. Open it: check the logger and documents, then scan each pack.") : "Saved.") + toldMsg);
+}
+
+function markStep(id: string, key: string) {
+  const r = getReceipt(id);
+  const set = new Set((r?.wizard_done ?? "").split(",").filter(Boolean));
+  set.add(key);
+  run("UPDATE erp_receipts SET wizard_done = ? WHERE id = ?", [...set].join(","), id);
+}
+const lineCount = (id: string) => (get<{ n: number }>("SELECT COUNT(*) AS n FROM erp_receipt_lines WHERE receipt_id = ?", id)?.n ?? 0);
+
+/**
+ * Receiving step by step: saves the answer to one question (or skips an optional one) and goes on to the next
+ * question that applies. The same checks as the full form (SOP OPS-003): dedusting, damage on the airway bill, logger
+ * number and reading, photos of a damaged box; QA is told about damage, discrepancies and excursions at once.
+ */
+export async function answerReceiptStep(fd: FormData) {
+  const user = await requirePerm("erp.receive");
+  const id = text(fd.get("id"));
+  const r = draftOr(id);
+  const key = text(fd.get("step"), 40);
+  const step = receiveSteps(r, lineCount(id)).find((x) => x.key === key);
+  if (!step) redirect(page(id));
+  const here = `${page(id)}?step=${key}`;
+  const next = () => { revalidatePath(page(id)); redirect(page(id)); };
+  if (step.part > 0 && !r.box_checked_at) fail(page(id), "Check the shipping box first.");
+
+  if (text(fd.get("intent")) === "skip") {
+    if (!step.optional) fail(here, "This one is needed.");
+    markStep(id, key);
+    await audit(user, "erp.receipt.update", "erp_receipts", id, { step: key, skipped: true });
+    next();
+  }
+
+  const v: Record<string, string | number | null> = {};
+  const raw = fd.get("value");
+  switch (step.kind) {
+    case "choice": case "yesno": case "text": case "number": {
+      v[step.field!] = FIELDS[step.field!](raw);
+      if (v[step.field!] == null && !step.optional) fail(here, step.kind === "text" ? "Write the answer, then Next." : "Choose an answer.");
+      break;
+    }
+    case "confirm": v[step.field!] = 1; break;
+    case "types": {
+      const n = num(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 50) fail(here, "Enter how many different products (1 to 50).");
+      run("UPDATE erp_receipts SET product_types = ? WHERE id = ?", n, id);
+      break;
+    }
+    case "scan": {
+      // "No more products": fewer kinds than first said.
+      if (text(fd.get("intent")) !== "fewer") fail(here, "Scan the packs, then add them.");
+      const scanned = receiveSteps(r, lineCount(id)).filter((x) => x.kind === "scan" && stepDone(r, x)).length;
+      if (!lineCount(id)) fail(here, "Nothing is added yet: scan at least one product.");
+      run("UPDATE erp_receipts SET product_types = ? WHERE id = ?", Math.max(1, scanned), id);
+      await audit(user, "erp.receipt.update", "erp_receipts", id, { step: key, product_types: Math.max(1, scanned) });
+      next();
+      break;
+    }
+    case "photos": {
+      const photos = get<{ n: number }>("SELECT COUNT(*) AS n FROM erp_files WHERE entity = 'erp_receipts' AND entity_id = ? AND kind LIKE 'Box%'", id)?.n ?? 0;
+      if (r.damage === 1 && !photos) fail(here, "The box is damaged: take at least one photo of the damage.");
+      break;
+    }
+    case "notify": v.notify_to = FIELDS.notify_to(raw); break;
+    case "remarks":
+      for (const k of ["remarks", "stock_type", "kit_range", "seq_range", "vehicle_note"]) v[k] = FIELDS[k](fd.get(k));
+      break;
+    default: break; // docs, epcis, review, link_po: the work is done on the screen itself
+  }
+  // An answer that makes later questions not apply clears what they had.
+  if (step.field === "logger" && v.logger !== "Yes") Object.assign(v, { logger_no: null, logger_excursion: null, logger_result: null });
+  if (step.field === "logger_excursion" && v.logger_excursion === 0) v.logger_result = null;
+  if (step.field === "damage" && v.damage === 0) Object.assign(v, { damage_on_awb: null });
+  saveHeader(id, v);
+  markStep(id, key);
+  if (step.kind === "photos") {
+    run("UPDATE erp_receipts SET box_checked_by = ?, box_checked_at = datetime('now') WHERE id = ? AND box_checked_at IS NULL", user.id, id);
+    if (r.asl_ok == null && r.supplier_id) run("UPDATE erp_receipts SET asl_ok = 1 WHERE id = ?", id);
+  }
+  const told = tellQa(id, user.id);
+  await audit(user, step.kind === "photos" ? "erp.receipt.box_checked" : "erp.receipt.update", "erp_receipts", id, { step: key, ...v, ...(told.length ? { qa_told: told } : {}) });
+  if (told.length) { revalidatePath(page(id)); done(page(id), `QA is told: ${told.join(", ")}.`); }
+  next();
 }
 
 /** Problems SOP OPS-003 says must go to QA (and the HOD Warehouse / management), from what is saved on the receipt. */
@@ -447,6 +531,8 @@ export async function addReceiptLines(fd: FormData) {
     throw e;
   }
   const units = plans.reduce((a, p) => a + p.qty, 0);
+  const stepKey = text(fd.get("step"), 40);
+  if (/^scan_\d+$/.test(stepKey)) markStep(id, stepKey);
   await audit(user, "erp.receipt.line.add", "erp_receipts", id, { batch: plans.map((p) => ({ product: p.line.product_name, lot: p.lot, expiry: p.expiry, qty: p.qty, serials: p.serials.length, location: p.locationId })) });
   revalidatePath(back);
   done(back, `Added ${plans.length} line(s), ${units} pack(s): ${plans.map((p) => `${p.qty} × ${p.line.product_name}${p.lot ? ` lot ${p.lot}` : ""}`).join("; ")}.`);

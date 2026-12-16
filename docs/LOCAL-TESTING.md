@@ -93,6 +93,12 @@ BIN-AMB-REJ-001 red), numbered on from the last one; an admin can type another p
 
 ### Receiving: what changed (Dec 2026)
 
+* **Step by step**: a draft receipt asks one question per screen in four parts: 1 Shipping box (courier, AWB,
+  boxes, shipper, dedusting, damage, address, vehicle, photos), 2 Inside the box (logger, seal, CoA, delivery note,
+  papers, DSCSA, EPCIS), 3 Products ("how many different products?", then each one scanned on its own, then a check),
+  4 Finish (link the PO, tell someone, remarks, sign). Questions that depend on an answer appear only when they apply:
+  logger "No" skips the logger number and excursion; box damaged "Yes" asks about the airway bill and needs a photo.
+  **← Back** changes an earlier answer; **Show the whole form** opens the one-page form below.
 * **Outside of the box first, only what you can see on the label**: carrier and "box damaged?" are the only required
   fields, then **Box OK: open it**. Logger, CoA and documents are in **Inside the box (if applicable)**; DSCSA data and the EPCIS file are in **Scan each pack**; posting
   needs only the carrier and the logger answer (and its number when there is one).

@@ -400,6 +400,13 @@ function migrateErp(db: DatabaseSync) {
       INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('disposition', 'DSP-');
     `);
   }
+  if (current < 11) {
+    // Receiving step by step (one question per screen): which steps are answered or skipped, and how many different
+    // products the person said are in the box.
+    for (const col of ["wizard_done TEXT", "product_types INTEGER"]) {
+      if (!(db.prepare("SELECT 1 FROM pragma_table_info('erp_receipts') WHERE name = ?").get(col.split(" ")[0]))) db.exec(`ALTER TABLE erp_receipts ADD COLUMN ${col}`);
+    }
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

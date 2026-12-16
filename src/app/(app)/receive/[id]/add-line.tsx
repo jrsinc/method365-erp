@@ -25,8 +25,10 @@ type Group = {
  * the lines with one tap. The server checks everything again (PO quantity, shelf life, serials, EPCIS, bins).
  * epcis: "gtin|serial" → lot from the supplier's EPCIS file, for an instant check.
  */
-export function AddLine({ receiptId, lines: given, action, initialCode, epcis = {}, noPo = false }: {
+export function AddLine({ receiptId, lines: given, action, initialCode, epcis = {}, noPo = false, step, submitLabel }: {
   noPo?: boolean;
+  /** Step-by-step receiving: which "scan product n" step this list belongs to. */
+  step?: string; submitLabel?: string;
   receiptId: string; lines: LineOption[]; action: (fd: FormData) => void; initialCode?: string; epcis?: Record<string, string>;
 }) {
   const [groups, setGroups] = useState<Group[]>([]);
@@ -128,11 +130,18 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [given, epcis, noPo, receiptId]);
 
-  // A product scanned on the Receive page (to find its PO) counts as the first pack.
+  // A product scanned on the Receive page (to find its PO) counts as the first pack. Step by step, it was kept in
+  // this tab while the box questions were answered (RememberScan) and comes back at "Product 1".
   const first = useRef(false);
   useEffect(() => {
-    if (initialCode && !first.current) { first.current = true; onScan(initialCode); }
-  }, [initialCode, onScan]);
+    if (first.current) return;
+    let c = initialCode;
+    if (!c && step === "scan_1") { try { c = sessionStorage.getItem(`m365-first-${receiptId}`) ?? undefined; } catch { /* private mode */ } }
+    if (!c) return;
+    first.current = true;
+    try { sessionStorage.removeItem(`m365-first-${receiptId}`); } catch { /* ignore */ }
+    onScan(c);
+  }, [initialCode, onScan, step, receiptId]);
 
   const totalPacks = groups.reduce((a, g) => a + (Number(g.qty) || 0), 0);
   const batch = groups.map((g) => ({
@@ -151,6 +160,7 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
         <form action={action} onSubmit={() => setBusy(true)} className="space-y-3">
           <input type="hidden" name="receipt_id" value={receiptId} />
           <input type="hidden" name="batch" value={JSON.stringify(batch)} />
+          {step && <input type="hidden" name="step" value={step} />}
           <p className="text-lg"><b className="text-2xl">{totalPacks}</b> pack(s) scanned in <b>{groups.length}</b> line(s) (one per product and lot).</p>
           <ul className="space-y-3">
             {groups.map((g, i) => {
@@ -196,7 +206,7 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
           </ul>
           <div className="flex flex-wrap gap-2">
             <button disabled={!ready || busy} className="inline-flex min-h-14 items-center justify-center rounded-xl bg-accent px-6 text-lg font-semibold text-accent-ink disabled:opacity-50">
-              {busy ? "Adding…" : `Add all ${totalPacks} pack(s) to the receipt`}
+              {busy ? "Adding…" : submitLabel ? `${submitLabel} (${totalPacks} pack(s))` : `Add all ${totalPacks} pack(s) to the receipt`}
             </button>
             <button type="button" onClick={() => { publish([]); setMsg(null); setNote(null); }} className="min-h-14 rounded-xl border border-line px-4 font-semibold hover:bg-surface-2">Clear list</button>
           </div>
@@ -211,4 +221,10 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
       </details>
     </div>
   );
+}
+
+/** Keeps the pack scanned on the Receive page in this tab until the "Product 1" step (receiving step by step). */
+export function RememberScan({ receiptId, code }: { receiptId: string; code: string }) {
+  useEffect(() => { try { sessionStorage.setItem(`m365-first-${receiptId}`, code); } catch { /* private mode */ } }, [receiptId, code]);
+  return null;
 }

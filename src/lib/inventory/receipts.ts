@@ -10,6 +10,7 @@ export type Receipt = {
   kit_range: string | null; seq_range: string | null; remarks: string | null;
   logger_no: string | null; epcis_received: number | null; box_count: number | null; box_note: string | null; box_checked_by: string | null; box_checked_at: string | null; notify_to: string | null;
   dedusted: number | null; damage_on_awb: number | null; dn_matches: number | null; logger_excursion: number | null; discrepancy_note: string | null; qa_told: string | null;
+  wizard_done: string | null; product_types: number | null;
   created_by: string; created_at: string; received_by: string | null; received_at: string | null; qa_by: string | null; qa_at: string | null; qa_note: string | null;
   warehouse_code: string; warehouse_name: string; warehouse_address: string | null;
   po_number: string | null; supplier_ref: string | null; supplier_name: string | null; supplier_status: string | null;

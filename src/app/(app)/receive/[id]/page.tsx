@@ -16,6 +16,8 @@ import { addReceiptLines, linkReceiptPo, deleteDraftReceipt, importEpcis, postRe
 import { Card, ESign, Empty, Field, Flash, PageHeader, Select, StatusBadge, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input, type SP } from "@/components/ui";
 import { Attachments } from "@/components/attachments";
 import { AddLine, type LineOption } from "./add-line";
+import { ReceiveWizard } from "./wizard";
+import { currentStep, receiveSteps } from "@/lib/inventory/receive-steps";
 
 export const metadata = { title: "Receipt" };
 
@@ -124,6 +126,22 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
             )}
       </div>
   );
+
+  // Receiving step by step: one question per screen ("Show the whole form" gives the old one-page form).
+  if (draft && canReceive && sp.view !== "all") {
+    const steps = receiveSteps(r, lines.length);
+    const { index } = currentStep(steps, r, typeof sp.step === "string" ? sp.step : undefined);
+    return (
+      <div>
+        <PageHeader title={r.number ?? "Receiving"} back={{ href: "/receive", label: "Receive" }}
+          sub={<>{r.po_id ? <>PO <b>{r.po_number}</b></> : <b className="text-warn">No PO yet</b>}{r.supplier_name ? ` · ${r.supplier_name}` : ""}</>} />
+        <Flash sp={sp} />
+        <ReceiveWizard r={r} user={user} steps={steps} index={index} lines={lines} options={options} photos={photos} people={people} linkable={linkable}
+          canFiles={canFiles} code={sp.code ? String(sp.code) : undefined} epcisLoaded={epcis.length}
+          epcis={Object.fromEntries(epcis.map((e) => [`${e.gtin}|${e.serial}`, e.lot ?? ""]))} />
+      </div>
+    );
+  }
 
   return (
     <div>
