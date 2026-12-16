@@ -1,7 +1,7 @@
 // Receiving step by step: one question per screen, in the order of SOP OPS-003 (outside of the box, inside the box,
 // the products, then sign). A question that depends on an earlier answer is asked only when it applies (no data
 // logger → no logger number or excursion). Safe on server and client: pure functions over the saved receipt.
-import { CARRIERS, VEHICLE_OK } from "./constants";
+import { CARRIERS, STOCK_TYPES, VEHICLE_OK } from "./constants";
 
 export const RECEIVE_PARTS = ["Shipping box", "Inside the box", "Products", "Finish"] as const;
 
@@ -21,7 +21,7 @@ export type ReceiveStep = {
 /** What the steps look at: the saved receipt (answers) and how many lines are on it. */
 export type StepReceipt = {
   po_id: string | null; carrier: string | null; supplier_name: string | null; box_checked_at: string | null; wizard_done: string | null; product_types: number | null;
-  damage: number | null; damage_on_awb: number | null; address_ok: number | null; logger: string | null; logger_excursion: number | null;
+  vehicle_ok: string | null; damage: number | null; damage_on_awb: number | null; address_ok: number | null; logger: string | null; logger_excursion: number | null;
   po_on_dn: number | null; dn_matches: number | null; epcis_received: number | null;
 };
 
@@ -40,9 +40,11 @@ export function receiveSteps(r: StepReceipt, lineCount: number): ReceiveStep[] {
     r.damage === 1 && r.damage_on_awb === 0 && { key: "box_note", part: 0, kind: "text", field: "box_note", q: "Why isn't the damage written on the airway bill?", hint: "For example: the driver had left." },
     { key: "address_ok", part: 0, kind: "yesno", field: "address_ok", q: "Is our address on the label?" },
     { key: "vehicle_ok", part: 0, kind: "choice", field: "vehicle_ok", q: "Was the delivery vehicle OK?", hint: "Clean, closed, right temperature.", options: VEHICLE_OK },
+    r.vehicle_ok === "No" && { key: "vehicle_note", part: 0, kind: "text", field: "vehicle_note", q: "What was wrong with the vehicle?", hint: "Details, and the deviation no. if one was raised (FRM/OPS/007)." },
     { key: "photos", part: 0, kind: "photos", q: "Take photos of the box", hint: r.damage === 1 ? "All six sides, the label and the damage. At least one photo is needed." : "All six sides and the label, plus the seal and logger if you see them." },
 
     // 2. Inside the box.
+    { key: "stock_type", part: 1, kind: "choice", field: "stock_type", q: "What kind of stock is this?", options: STOCK_TYPES },
     { key: "logger", part: 1, kind: "choice", field: "logger", q: "Is there a data logger in the box?", options: ["Yes", "No"] },
     r.logger === "Yes" && { key: "logger_no", part: 1, kind: "text", field: "logger_no", q: "Logger number", hint: "Printed on the logger." },
     r.logger === "Yes" && { key: "logger_excursion", part: 1, kind: "yesno", field: "logger_excursion", q: "Does the logger show an alarm (temperature excursion)?" },
@@ -66,6 +68,8 @@ export function receiveSteps(r: StepReceipt, lineCount: number): ReceiveStep[] {
     // 4. Finish.
     !r.po_id && { key: "link_po", part: 3, kind: "link_po", q: "Do you know the PO now?", hint: "You can also link it later, after posting.", optional: true },
     { key: "notify", part: 3, kind: "notify", q: "Tell someone these goods arrived?", hint: "They see it in their CRM bell.", optional: true },
+    { key: "kit_range", part: 3, kind: "text", field: "kit_range", q: "Kit range", hint: "First and last kit number, if the shipment has kits.", optional: true },
+    { key: "seq_range", part: 3, kind: "text", field: "seq_range", q: "Sequence range", hint: "First and last sequence number, if any.", optional: true },
     { key: "remarks", part: 3, kind: "remarks", q: "Any remarks?", optional: true },
     { key: "post", part: 3, kind: "post", q: "Sign and post the receipt" },
   ];

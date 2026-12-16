@@ -12,13 +12,19 @@ export type LineOption = {
   ordered: number; remaining: number; units_per_case: number | null; lot_controlled: boolean; serial_controlled: boolean;
   min_shelf_life_days: number; po_lot: string | null; ready: string | null;
   bins: { id: string; label: string }[];
+  /** What the Product Master already has for the Goods Receipt Report; a missing value is asked on the line. */
+  master: { manufacturer: string | null; country: string | null; weight_g: number | null; length_cm: number | null; width_cm: number | null; height_cm: number | null };
 };
+type Det = { manufacturer: string; country: string; weight_g: string; length_cm: string; width_cm: string; height_cm: string };
+const NO_DET: Det = { manufacturer: "", country: "", weight_g: "", length_cm: "", width_cm: "", height_cm: "" };
+/** Detail fields the master is missing for this product. */
+const missingDet = (l: LineOption | null) => (l ? (Object.keys(NO_DET) as (keyof Det)[]).filter((k) => l.master[k] == null || l.master[k] === "") : []);
 
 const field = "min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-base outline-none focus:border-accent focus:ring-2 focus:ring-accent/30";
 
 type Group = {
   key: string; lineId: string; linkCode: string; gtin: string; lot: string; expiry: string; mfg: string; qty: string;
-  serials: string[]; bin: string; warn: string | null;
+  serials: string[]; bin: string; warn: string | null; det?: Det;
 };
 
 /**
@@ -69,6 +75,9 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
     } catch { /* ignore */ }
   }, [store]);
   const update = (key: string, patch: Partial<Group>) => publish(ref.current.map((g) => (g.key === key ? { ...g, ...patch } : g)));
+  // A product detail typed once counts for every line of the same product.
+  const setDet = (productId: string, k: keyof Det, v: string) =>
+    publish(ref.current.map((g) => (byId(g.lineId)?.product_id === productId ? { ...g, det: { ...(g.det ?? NO_DET), [k]: v } } : g)));
 
   const onScan = useCallback((code: string) => {
     const g = parseGs1(code);
@@ -155,9 +164,15 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
 
   const totalPacks = groups.reduce((a, g) => a + (Number(g.qty) || 0), 0);
   const batch = groups.map((g) => ({
-    po_item_id: g.lineId, link_code: g.linkCode, gtin: g.gtin, qty: g.qty, lot: g.lot, expiry: g.expiry, mfg_date: g.mfg, serials: g.serials.join(" "), location_id: g.bin,
+    po_item_id: g.lineId, link_code: g.linkCode, gtin: g.gtin, qty: g.qty, lot: g.lot, expiry: g.expiry, mfg_date: g.mfg, serials: g.serials.join(" "), location_id: g.bin, ...(g.det ?? {}),
   }));
-  const ready = groups.length > 0 && groups.every((g) => g.lineId && Number(g.qty) > 0 && g.bin);
+  const lineReady = (g: Group) => {
+    const l = byId(g.lineId);
+    if (!l || !(Number(g.qty) > 0) || !g.bin) return false;
+    if (l.lot_controlled && (!g.lot || !g.expiry || !g.mfg)) return false;
+    return missingDet(l).every((k) => (k === "manufacturer" || k === "country" ? !!g.det?.[k]?.trim() : Number(g.det?.[k]) > 0));
+  };
+  const ready = groups.length > 0 && groups.every(lineReady);
 
   return (
     <div className="space-y-3">
@@ -204,8 +219,8 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
                       <input value={g.lot} onChange={(e) => update(g.key, { lot: e.target.value })} className={field} autoComplete="off" /></label>
                     <label className="block"><span className="text-xs font-semibold text-ink-2">Expiry</span>
                       <input type="date" value={g.expiry} onChange={(e) => update(g.key, { expiry: e.target.value })} className={field} /></label>
-                    <label className="block"><span className="text-xs font-semibold text-ink-2">Mfg. date</span>
-                      <input type="date" value={g.mfg} onChange={(e) => update(g.key, { mfg: e.target.value })} className={field} /></label>
+                    <label className="block"><span className={`text-xs font-semibold ${!g.mfg ? "text-danger" : "text-ink-2"}`}>Mfg. date{!g.mfg ? " * (not in the barcode: type it from the pack)" : ""}</span>
+                      <input type="date" value={g.mfg} onChange={(e) => update(g.key, { mfg: e.target.value })} required={!!l?.lot_controlled} className={field} /></label>
                     <label className="block"><span className="text-xs font-semibold text-ink-2">Quantity</span>
                       <input type="number" min={1} step="any" inputMode="decimal" value={g.qty} onChange={(e) => update(g.key, { qty: e.target.value })} className={field} /></label>
                     <label className="block"><span className="text-xs font-semibold text-ink-2">Quarantine bin</span>
@@ -214,6 +229,7 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
                         {l?.bins.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
                       </select></label>
                   </div>
+                  {l && <DetailFields l={l} det={g.det ?? NO_DET} onChange={(k, v) => setDet(l.product_id, k, v)} />}
                   {g.serials.length > 0 && (
                     <details className="mt-2 text-sm"><summary className="cursor-pointer text-ink-2">{g.serials.length} serial number(s)</summary>
                       <p className="mt-1 font-mono">{g.serials.join(", ")}</p></details>
@@ -228,7 +244,7 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
             </button>
             <button type="button" onClick={() => { publish([]); setMsg(null); setNote(null); }} className="min-h-14 rounded-xl border border-line px-4 font-semibold hover:bg-surface-2">Clear list</button>
           </div>
-          {!ready && <p className="text-sm text-ink-3">Each line needs a product, a quantity and a bin.</p>}
+          {!ready && <p className="text-sm text-ink-3">Each line needs a product, lot, expiry, manufacturing date, quantity, bin and any product details marked *.</p>}
         </form>
       )}
 
@@ -242,6 +258,32 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
           }} />
         </div>
       </details>
+    </div>
+  );
+}
+
+/** The Goods Receipt Report details of one product: what the master has, and inputs for what it is missing. */
+function DetailFields({ l, det, onChange }: { l: LineOption; det: Det; onChange: (k: keyof Det, v: string) => void }) {
+  const miss = missingDet(l);
+  const m = l.master;
+  const known = [m.manufacturer, m.country && `made in ${m.country}`, m.weight_g != null && `${m.weight_g} g`,
+    m.length_cm != null && m.width_cm != null && m.height_cm != null && `${m.length_cm} × ${m.width_cm} × ${m.height_cm} cm`].filter(Boolean);
+  const labels: Record<keyof Det, string> = { manufacturer: "Manufacturer", country: "Country of origin", weight_g: "Weight of one pack (g)", length_cm: "Length (cm)", width_cm: "Width (cm)", height_cm: "Height (cm)" };
+  return (
+    <div className="mt-2 text-sm">
+      {known.length > 0 && <p className="text-ink-2">From the product master: {known.join(" · ")}</p>}
+      {miss.length > 0 && (
+        <div className="mt-2 rounded-lg bg-warn-soft p-2">
+          <p className="mb-2 font-medium text-warn">Not in the product master yet: measure / read it from the pack once (it is saved for next time).</p>
+          <div className="grid grid-cols-2 gap-2">
+            {miss.map((k) => (
+              <label key={k} className={`block ${k === "manufacturer" || k === "country" ? "col-span-2" : ""}`}><span className="text-xs font-semibold text-ink-2">{labels[k]} *</span>
+                <input value={det[k]} onChange={(e) => onChange(k, e.target.value)} required autoComplete="off"
+                  type={k === "manufacturer" || k === "country" ? "text" : "number"} step="any" min={0} inputMode={k === "manufacturer" || k === "country" ? "text" : "decimal"} className={field} /></label>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

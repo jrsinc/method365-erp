@@ -3,7 +3,6 @@ import { BoxPhotos, type Photo } from "@/components/box-photos";
 import { Attachments } from "@/components/attachments";
 import { ESign, Select, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input } from "@/components/ui";
 import { MEANINGS } from "@/lib/esign";
-import { STOCK_TYPES } from "@/lib/inventory/constants";
 import { RECEIVE_PARTS, type ReceiveStep } from "@/lib/inventory/receive-steps";
 import type { Receipt, ReceiptLine } from "@/lib/inventory/receipts";
 import { addReceiptLines, answerReceiptStep, deleteDraftReceipt, importEpcis, linkReceiptPo, postReceipt, removeReceiptLine } from "@/lib/actions/receiving";
@@ -154,15 +153,6 @@ export function ReceiveWizard({ r, user, steps, index, lines, options, epcis, ep
         <form action={answerReceiptStep} className="space-y-4">
           {hidden}
           <textarea name="remarks" rows={3} defaultValue={r.remarks ?? ""} className={`${input} py-3 text-lg`} placeholder="Anything QA should know" />
-          <details>
-            <summary className="cursor-pointer font-medium text-accent">Stock type, kit / sequence range, deviation no.</summary>
-            <div className="mt-3 grid gap-3">
-              <label className="grid gap-1"><span className="text-sm font-semibold">Stock type</span><Select name="stock_type" options={STOCK_TYPES} value={r.stock_type} /></label>
-              <label className="grid gap-1"><span className="text-sm font-semibold">Kit range</span><input name="kit_range" defaultValue={r.kit_range ?? ""} className={input} /></label>
-              <label className="grid gap-1"><span className="text-sm font-semibold">Sequence range</span><input name="seq_range" defaultValue={r.seq_range ?? ""} className={input} /></label>
-              <label className="grid gap-1"><span className="text-sm font-semibold">Deviation no.</span><input name="vehicle_note" defaultValue={r.vehicle_note ?? ""} className={input} /></label>
-            </div>
-          </details>
           <div className="flex gap-3">{skip}{nextBtn()}</div>
         </form>
       );

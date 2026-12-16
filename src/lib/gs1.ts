@@ -56,6 +56,8 @@ export function parseGs1(input: string): Gs1 {
   s = s.replace(/^\][A-Za-z]\d/, "");
   // Scanners configured to send the separator as text.
   s = s.replace(/<GS>|\{GS\}|\\x1d|\^\]/gi, GS);
+  // A leading separator (FNC1 sent as GS by some readers) carries nothing.
+  while (s.startsWith(GS)) s = s.slice(1);
 
   // Human-readable form: (01)09506000134352(17)201225(10)ABC
   if (s.startsWith("(")) {

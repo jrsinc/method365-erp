@@ -195,7 +195,7 @@ export async function answerReceiptStep(fd: FormData) {
     }
     case "notify": v.notify_to = FIELDS.notify_to(raw); break;
     case "remarks":
-      for (const k of ["remarks", "stock_type", "kit_range", "seq_range", "vehicle_note"]) v[k] = FIELDS[k](fd.get(k));
+      v.remarks = FIELDS.remarks(fd.get("remarks"));
       break;
     default: break; // docs, epcis, review, link_po: the work is done on the screen itself
   }
@@ -203,6 +203,7 @@ export async function answerReceiptStep(fd: FormData) {
   if (step.field === "logger" && v.logger !== "Yes") Object.assign(v, { logger_no: null, logger_excursion: null, logger_result: null });
   if (step.field === "logger_excursion" && v.logger_excursion === 0) v.logger_result = null;
   if (step.field === "damage" && v.damage === 0) Object.assign(v, { damage_on_awb: null });
+  if (step.field === "vehicle_ok" && v.vehicle_ok !== "No") v.vehicle_note = null;
   saveHeader(id, v);
   markStep(id, key);
   if (step.kind === "photos") {
@@ -370,7 +371,14 @@ export async function linkReceiptPo(fd: FormData) {
   done(back, `Linked to PO ${po.number}.`);
 }
 
-type LineInput = { po_item_id?: unknown; link_code?: unknown; gtin?: unknown; qty?: unknown; lot?: unknown; expiry?: unknown; mfg_date?: unknown; serials?: unknown; location_id?: unknown };
+type LineInput = { po_item_id?: unknown; link_code?: unknown; gtin?: unknown; qty?: unknown; lot?: unknown; expiry?: unknown; mfg_date?: unknown; serials?: unknown; location_id?: unknown;
+  manufacturer?: unknown; country?: unknown; weight_g?: unknown; length_cm?: unknown; width_cm?: unknown; height_cm?: unknown };
+/** Product details the Goods Receipt Report (FRM/OPS/007) prints, kept in the Product Master (CRM) and the ERP item. */
+type Details = { manufacturer: string | null; country: string | null; weight_g: number | null; length_cm: number | null; width_cm: number | null; height_cm: number | null };
+function productDetails(productId: string): Details {
+  return get<Details>(`SELECT p.manufacturer, i.country_of_origin AS country, p.weight_g, p.length_cm, p.width_cm, p.height_cm
+    FROM products p LEFT JOIN erp_items i ON i.product_id = p.id WHERE p.id = ?`, productId) ?? { manufacturer: null, country: null, weight_g: null, length_cm: null, width_cm: null, height_cm: null };
+}
 class LineProblem extends Error {}
 function bad(msg: string): never { throw new LineProblem(msg); }
 const asEntry = (v: unknown) => (v == null ? null : String(v)) as FormDataEntryValue | null;
@@ -427,6 +435,17 @@ async function prepareLine(user: { id: string; email: string; name: string }, r:
   if (item.lot_controlled && !lot) bad("Enter or scan the lot / batch number.");
   if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) bad("Expiry must be a date.");
   if (item.lot_controlled && !expiry) bad("Enter or scan the expiry date.");
+  if (mfg && !/^\d{4}-\d{2}-\d{2}$/.test(mfg)) bad("Manufacturing date must be a date.");
+  if (item.lot_controlled && !mfg) bad("Enter the manufacturing date (printed on the pack; the barcode didn't have it).");
+  if (mfg && expiry && mfg >= expiry) bad("The manufacturing date must be before the expiry date.");
+  // FRM/OPS/007 prints manufacturer, country of origin, weight and dimensions: whatever the master doesn't have yet is
+  // asked once and saved there (only empty fields are filled).
+  const have = productDetails(line.product_id);
+  const fill: Partial<Details> = {};
+  const words: [keyof Details, string][] = [["manufacturer", "the manufacturer"], ["country", "the country of origin"]];
+  for (const [k, label] of words) if (!have[k]) { const v = text(inp[k], 120); if (!v) bad(`Enter ${label} of ${line.product_name}.`); (fill as Record<string, unknown>)[k] = v; }
+  const nums: [keyof Details, string][] = [["weight_g", "the weight of one pack (g)"], ["length_cm", "the length (cm)"], ["width_cm", "the width (cm)"], ["height_cm", "the height (cm)"]];
+  for (const [k, label] of nums) if (have[k] == null) { const v = num(inp[k]); if (!(v > 0) || v > 1e6) bad(`Enter ${label} of ${line.product_name}.`); (fill as Record<string, unknown>)[k] = v; }
   const minDays = item.min_shelf_life_days ?? getErpSettings().default_min_shelf_life_days;
   const left = daysUntil(expiry);
   if (left != null && left < minDays) {
@@ -465,7 +484,7 @@ async function prepareLine(user: { id: string; email: string; name: string }, r:
   if (problem) bad(problem);
 
 
-  return { line, lot, expiry, mfg, qty, serials, locationId };
+  return { line, lot, expiry, mfg, qty, serials, locationId, fill };
 }
 
 /** Inserts prepared lines (one transaction). */
@@ -473,6 +492,13 @@ function insertLines(r: NonNullable<ReturnType<typeof getReceipt>>, plans: Await
   const po = getPo(r.po_id);
   tx(() => {
     for (const p of plans) {
+      const f = p.fill;
+      if (Object.keys(f).length) {
+        run(`UPDATE products SET manufacturer = COALESCE(manufacturer, ?), weight_g = COALESCE(weight_g, ?), length_cm = COALESCE(length_cm, ?),
+               width_cm = COALESCE(width_cm, ?), height_cm = COALESCE(height_cm, ?), updated_at = datetime('now') WHERE id = ?`,
+          f.manufacturer ?? null, f.weight_g ?? null, f.length_cm ?? null, f.width_cm ?? null, f.height_cm ?? null, p.line.product_id);
+        if (f.country) run("UPDATE erp_items SET country_of_origin = COALESCE(country_of_origin, ?), updated_at = datetime('now') WHERE product_id = ?", f.country, p.line.product_id);
+      }
       const lid = p.lot ? lotId(p.line.product_id!, p.lot, p.expiry, p.mfg) : null;
       run(
         "INSERT INTO erp_receipt_lines(id, receipt_id, po_item_id, product_id, lot_id, qty, unit_cost, currency, location_id, serials) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -490,7 +516,7 @@ export async function addReceiptLine(fd: FormData) {
   if (!r.box_checked_at) fail(back, "Check the shipment box first (step 1), then open it and scan the products.");
   let plan: Awaited<ReturnType<typeof prepareLine>>;
   try {
-    plan = await prepareLine(user, r, Object.fromEntries(["po_item_id", "link_code", "gtin", "qty", "lot", "expiry", "mfg_date", "serials", "location_id"].map((k) => [k, fd.get(k)])),
+    plan = await prepareLine(user, r, Object.fromEntries(["po_item_id", "link_code", "gtin", "qty", "lot", "expiry", "mfg_date", "serials", "location_id", "manufacturer", "country", "weight_g", "length_cm", "width_cm", "height_cm"].map((k) => [k, fd.get(k)])),
       { qty: new Map(), serials: new Set() });
     insertLines(r, [plan]);
   } catch (e) {
@@ -534,7 +560,8 @@ export async function addReceiptLines(fd: FormData) {
   const units = plans.reduce((a, p) => a + p.qty, 0);
   const stepKey = text(fd.get("step"), 40);
   if (/^scan_\d+$/.test(stepKey)) markStep(id, stepKey);
-  await audit(user, "erp.receipt.line.add", "erp_receipts", id, { batch: plans.map((p) => ({ product: p.line.product_name, lot: p.lot, expiry: p.expiry, qty: p.qty, serials: p.serials.length, location: p.locationId })) });
+  await audit(user, "erp.receipt.line.add", "erp_receipts", id, { batch: plans.map((p) => ({ product: p.line.product_name, lot: p.lot, expiry: p.expiry, mfg_date: p.mfg, qty: p.qty, serials: p.serials.length, location: p.locationId })) });
+  for (const p of plans) if (Object.keys(p.fill).length) await audit(user, "erp.item.details_set", "products", p.line.product_id!, { ...p.fill, receipt: id });
   revalidatePath(back);
   done(back, `Added ${plans.length} line(s), ${units} pack(s): ${plans.map((p) => `${p.qty} × ${p.line.product_name}${p.lot ? ` lot ${p.lot}` : ""}`).join("; ")}.`);
 }
@@ -574,6 +601,7 @@ export async function postReceipt(fd: FormData) {
   // Each missing answer with the question that asks it: posting goes straight to that question.
   const missing = ([
     [!r.carrier, "carrier", "carrier"], [!r.logger, "data logger in the box (yes / no)", "logger"],
+    [r.vehicle_ok === "No" && !r.vehicle_note, "what was wrong with the vehicle", "vehicle_note"],
     [r.logger === "Yes" && !r.logger_no, "data logger number", "logger_no"],
     [r.logger === "Yes" && r.logger_excursion == null, "logger shows an excursion? (yes / no)", "logger_excursion"],
     [!!r.po_id && r.dn_matches == null, "delivery note matches the PO? (yes / no)", "dn_matches"],
