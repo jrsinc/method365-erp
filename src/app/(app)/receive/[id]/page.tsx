@@ -172,7 +172,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
           <input type="hidden" name="fields" value="notify_to,carrier,awb,box_count,shipper,address_ok,damage,damage_on_awb,dedusted,vehicle_ok,box_note" />
           {sp.code && <input type="hidden" name="code" value={String(sp.code)} />}
           <fieldset disabled={!draft || !canReceive} className="contents">
-            <Field label="Carrier"><Select name="carrier" options={CARRIERS} value={r.carrier} placeholder="Choose…" /></Field>
+            <Field label="Carrier"><Select name="carrier" options={r.carrier && !(CARRIERS as readonly string[]).includes(r.carrier) ? [...CARRIERS, r.carrier] : CARRIERS} value={r.carrier} placeholder="Choose…" /></Field>
             <Field label="Tracking / AWB #"><input name="awb" defaultValue={r.awb ?? ""} className={input} autoComplete="off" /></Field>
             <Field label="Number of boxes"><input name="box_count" type="number" min={1} inputMode="numeric" defaultValue={r.box_count ?? ""} className={input} /></Field>
             <Field label="Shipper (from the label)"><input name="shipper" defaultValue={r.shipper ?? r.supplier_name ?? ""} className={input} /></Field>

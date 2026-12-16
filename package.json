@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/copy-zxing.mjs",
     "dev": "next dev -p 3002",
+    "prebuild": "node scripts/copy-zxing.mjs",
     "build": "next build",
     "start": "next start -p 3002",
     "lint": "eslint",
@@ -11,13 +13,12 @@
     "seed:test": "node --env-file=.env.local scripts/seed-test-data.mjs"
   },
   "dependencies": {
-    "@zxing/browser": "^0.2.1",
-    "@zxing/library": "^0.23.0",
     "bcryptjs": "^3.0.3",
     "bwip-js": "^4.11.4",
     "next": "16.4.5",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "zxing-wasm": "^3.1.9"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",

@@ -7,7 +7,7 @@ import { sessionCookieName } from "./lib/auth/config";
  */
 const PUBLIC = [
   /^\/auth\//, /^\/signed-out$/, /^\/no-access$/, /^\/offline$/,
-  /^\/manifest\.webmanifest$/, /^\/sw\.js$/, /^\/icons\//, /^\/(icon|apple-icon)(\.\w+)?$/, /^\/favicon/,
+  /^\/manifest\.webmanifest$/, /^\/sw\.js$/, /^\/icons\//, /^\/(icon|apple-icon)(\.\w+)?$/, /^\/favicon/, /^\/zxing\//,
 ];
 
 export function proxy(req: NextRequest) {

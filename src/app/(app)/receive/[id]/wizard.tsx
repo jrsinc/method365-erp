@@ -55,7 +55,7 @@ export function ReceiveWizard({ r, user, steps, index, lines, options, epcis, ep
           {hidden}
           <input name="value" autoFocus required={!step.optional} autoComplete="off"
             type={step.kind === "text" ? "text" : "number"} min={1} max={step.kind === "types" ? 50 : undefined} inputMode={step.kind === "text" ? "text" : "numeric"}
-            defaultValue={String(step.kind === "types" ? r.product_types ?? "" : answer ?? (step.key === "shipper" ? r.supplier_name ?? "" : step.key === "box_count" ? 1 : ""))}
+            defaultValue={String(step.kind === "types" ? r.product_types ?? "" : (step.key === "carrier_name" && answer === "Other" ? "" : answer) ?? (step.key === "shipper" ? r.supplier_name ?? "" : step.key === "box_count" ? 1 : ""))}
             className={`${input} min-h-16 text-2xl`} />
           <div className="flex gap-3">{skip}{nextBtn()}</div>
         </form>

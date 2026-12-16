@@ -4,6 +4,8 @@ import { ScanInput } from "@/components/scanner";
 import { parseGs1, ndcMatches } from "@/lib/gs1";
 import { daysUntil } from "@/lib/dates";
 import { findReceiptProduct, lookupCode } from "@/lib/actions/lookup";
+import type { LookupChoice } from "@/lib/product-register";
+import { FindProduct, RegisterChoices } from "./find-product";
 
 export type LineOption = {
   id: string; product_id: string; name: string; material: string | null; gtin: string | null; codes: string[]; ndc: string | null;
@@ -38,6 +40,12 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
   // Receipt without PO: products found in the CRM product master by the scanned code (beyond the list loaded with the page).
   const [extra, setExtra] = useState<LineOption[]>([]);
   const extraRef = useRef<LineOption[]>([]);
+  // A scanned code that isn't in the master: the FDA package, to add to the master with one tap.
+  const [addFor, setAddFor] = useState<{ key: string; code: string; choices: LookupChoice[] } | null>(null);
+  const addOptions = (opts: LineOption[]) => {
+    extraRef.current = [...extraRef.current, ...opts.filter((o) => !extraRef.current.some((x) => x.id === o.id))];
+    setExtra(extraRef.current);
+  };
   const lines = extra.length ? [...given, ...extra.filter((x) => !given.some((y) => y.id === x.id))] : given;
   const byId = (id: string) => lines.find((l) => l.id === id) ?? null;
   // Scans arrive faster than React re-renders: work on a ref, then publish.
@@ -105,18 +113,20 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
       }]);
       if (!match && noPo) {
         // Pull the product from the CRM product master by the code: nothing to type or search.
-        findReceiptProduct(receiptId, code).then(({ options, fda }) => {
+        findReceiptProduct(receiptId, code).then(({ options, fda, choices }) => {
           if (options.length) {
-            extraRef.current = [...extraRef.current, ...options.filter((o) => !extraRef.current.some((x) => x.id === o.id))];
-            setExtra(extraRef.current);
+            addOptions(options);
             if (options.length === 1) {
               const o = options[0];
               update(key, { lineId: o.id, linkCode: "", bin: o.bins[0]?.id ?? "" });
               setMsg({ kind: "ok", text: `✓ ${o.name}${g.lot ? ` · lot ${g.lot}` : ""}${g.serial ? ` · serial ${g.serial}` : ""} (from the product master)` });
             } else setMsg({ kind: "err", text: `Code ${unknownCode} fits ${options.length} products in the master: choose the right one in the list.` });
           } else {
-            setMsg({ kind: "err", text: `Code ${unknownCode} isn't in the CRM product master. Add the product in the CRM (Products), then scan again.` });
+            setMsg({ kind: "err", text: choices.length
+              ? `Code ${unknownCode} isn't in the Product Master yet. The FDA knows it: check it is the same pack, then add it below.`
+              : `Code ${unknownCode} isn't in the Product Master. Use “Find the product” below to search by name.` });
             if (fda) setNote(`${unknownCode}: ${fda}`);
+            if (choices.length) setAddFor({ key, code: unknownCode, choices });
           }
         }).catch(() => {});
       } else if (!match) lookupCode(unknownCode).then((info) => { if (info) setNote(`${unknownCode}: ${info}`); }).catch(() => {});
@@ -154,6 +164,14 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
       <ScanInput twoD continuous onScan={onScan} placeholder="Scan the square 2D code on each pack" />
       <p className="text-sm text-ink-3">Camera: it stays on. Hold the packs in view one after another (or several at once on Android) and press Stop when done. A handheld scanner works too: just keep scanning.</p>
       {note && <p role="note" className="rounded-xl bg-warn-soft px-4 py-3 font-medium text-warn">{note}</p>}
+      {addFor && (
+        <RegisterChoices receiptId={receiptId} choices={addFor.choices} onAdded={(o, text) => {
+          addOptions([o]);
+          if (ref.current.some((g) => g.key === addFor.key)) update(addFor.key, { lineId: o.id, linkCode: "", bin: o.bins[0]?.id ?? "" });
+          setAddFor(null); setNote(null);
+          setMsg({ kind: "ok", text: `✓ ${text}` });
+        }} />
+      )}
       {msg && <p role="status" className={`rounded-xl px-4 py-3 font-medium ${msg.kind === "ok" ? "bg-good-soft text-good" : "bg-danger-soft text-danger"}`}>{msg.text}</p>}
 
       {groups.length > 0 && (
@@ -214,10 +232,15 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
         </form>
       )}
 
-      <details>
-        <summary className="cursor-pointer font-medium text-accent">No barcode? Add a line by hand</summary>
-        <button type="button" onClick={() => publish([...ref.current, { key: `hand:${Date.now()}`, lineId: lines.length === 1 ? lines[0].id : "", linkCode: "", gtin: "", lot: "", expiry: "", mfg: "", qty: "", serials: [], bin: lines.length === 1 ? lines[0].bins[0]?.id ?? "" : "", warn: null }])}
-          className="mt-2 min-h-12 rounded-xl border border-line px-4 font-semibold hover:bg-surface-2">+ Empty line</button>
+      <details className="rounded-xl border border-line p-3">
+        <summary className="cursor-pointer font-medium text-accent">No barcode? Find the product</summary>
+        <div className="mt-3">
+          <FindProduct receiptId={receiptId} noPo={noPo} lines={lines} onPick={(o, text) => {
+            addOptions([o]);
+            publish([...ref.current, { key: `hand:${o.id}:${Date.now()}`, lineId: o.id, linkCode: "", gtin: "", lot: "", expiry: "", mfg: "", qty: "", serials: [], bin: o.bins[0]?.id ?? "", warn: null }]);
+            setMsg({ kind: "ok", text: `✓ ${text ?? o.name} Type the lot, expiry and quantity in the list.` });
+          }} />
+        </div>
       </details>
     </div>
   );

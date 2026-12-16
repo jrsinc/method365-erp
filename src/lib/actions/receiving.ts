@@ -168,6 +168,7 @@ export async function answerReceiptStep(fd: FormData) {
     case "choice": case "yesno": case "text": case "number": {
       v[step.field!] = FIELDS[step.field!](raw);
       if (v[step.field!] == null && !step.optional) fail(here, step.kind === "text" ? "Write the answer, then Next." : "Choose an answer.");
+      if (key === "carrier_name" && /^other$/i.test(String(v.carrier))) fail(here, "Write the courier's name.");
       break;
     }
     case "confirm": v[step.field!] = 1; break;

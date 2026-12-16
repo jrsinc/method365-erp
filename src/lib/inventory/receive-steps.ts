@@ -20,7 +20,7 @@ export type ReceiveStep = {
 
 /** What the steps look at: the saved receipt (answers) and how many lines are on it. */
 export type StepReceipt = {
-  po_id: string | null; supplier_name: string | null; box_checked_at: string | null; wizard_done: string | null; product_types: number | null;
+  po_id: string | null; carrier: string | null; supplier_name: string | null; box_checked_at: string | null; wizard_done: string | null; product_types: number | null;
   damage: number | null; damage_on_awb: number | null; address_ok: number | null; logger: string | null; logger_excursion: number | null;
   po_on_dn: number | null; dn_matches: number | null; epcis_received: number | null;
 };
@@ -29,6 +29,8 @@ export function receiveSteps(r: StepReceipt, lineCount: number): ReceiveStep[] {
   const s: (ReceiveStep | false)[] = [
     // 1. Shipping box (outside), before it is opened.
     { key: "carrier", part: 0, kind: "choice", field: "carrier", q: "Which courier brought it?", options: CARRIERS },
+    // "Other" → the courier's name, saved in place of "Other" (so a name not in the list keeps this question).
+    !!r.carrier && (r.carrier === "Other" || !(CARRIERS as readonly string[]).includes(r.carrier)) && { key: "carrier_name", part: 0, kind: "text", field: "carrier", q: "What is the courier's name?" },
     { key: "awb", part: 0, kind: "text", field: "awb", q: "Tracking / airway bill number", hint: "On the courier label.", optional: true },
     { key: "box_count", part: 0, kind: "number", field: "box_count", q: "How many boxes came?", optional: true },
     { key: "shipper", part: 0, kind: "text", field: "shipper", q: "Who sent it?", hint: "The shipper's name on the label.", optional: true },
@@ -73,6 +75,8 @@ export function receiveSteps(r: StepReceipt, lineCount: number): ReceiveStep[] {
 /** Step keys answered or skipped. Box steps count as answered once the box was checked (receipts started before). */
 export function stepDone(r: StepReceipt, step: ReceiveStep) {
   if (step.kind === "post") return false;
+  // Answered once a name replaces "Other" (choosing "Other" again asks again).
+  if (step.key === "carrier_name") return r.carrier !== "Other";
   if (step.part === 0 && r.box_checked_at) return true;
   return (r.wizard_done ?? "").split(",").includes(step.key);
 }

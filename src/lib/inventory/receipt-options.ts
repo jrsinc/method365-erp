@@ -26,7 +26,7 @@ export function lineOption(l: SourceLine & { product_id: string }, r: { id: stri
 
 /** A product from the master as a line of a receipt without PO ("p:<product id>", no quantity limit). */
 export function productOption(productId: string, r: { id: string; po_id: string | null; warehouse_id: string }): LineOption | null {
-  const p = get<{ id: string; name: string; material_id: string | null }>("SELECT id, name, material_id FROM products WHERE id = ? AND status = 'Active'", productId);
+  const p = get<{ id: string; name: string; material_id: string | null }>("SELECT id, name, material_id FROM products WHERE id = ? AND status IN ('Active', 'Pending Approval') AND deactivated_at IS NULL", productId);
   if (!p) return null;
   return lineOption({ id: `p:${p.id}`, product_id: p.id, product_name: p.name, description: null, material_id: p.material_id, quantity: 1e9, received: 0, lot_number: null }, r);
 }

@@ -51,3 +51,6 @@ data/
 *.db-wal
 *.db-shm
 backups/
+
+# barcode reader, copied from node_modules by scripts/copy-zxing.mjs
+/public/zxing/
