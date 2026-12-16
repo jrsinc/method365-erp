@@ -191,9 +191,13 @@ export function gtinCheckDigit(body: string) {
 }
 export const validGtin = (g: string) => /^\d{14}$/.test(g) && gtinCheckDigit(g.slice(0, 13)) === Number(g[13]);
 
-/** US: NDC as digits inside a GTIN-14 ("0" + "3" + 10-digit NDC + check). Returns the 10 digits, or null. */
+/**
+ * US: NDC as digits inside a GTIN-14 (packaging indicator + "03" + 10-digit NDC + check). The indicator is 0 for the
+ * unit and 1–8 for packaging levels (many cartons and cases are printed with "1"), so any of 0–8 is accepted; 9 is
+ * variable measure and never a drug. Returns the 10 digits, or null.
+ */
 export function ndcDigitsFromGtin(gtin: string): string | null {
-  if (!/^\d{14}$/.test(gtin) || !gtin.startsWith("003")) return null;
+  if (!/^[0-8]03\d{11}$/.test(gtin)) return null;
   return gtin.slice(3, 13);
 }
 export const ndcDigits = (ndc: string | null | undefined) => (ndc ?? "").replace(/\D/g, "");
