@@ -31,6 +31,7 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
   const waitingPo = all<{ id: string; number: string | null; status: string; receipt_date: string; supplier_name: string | null }>(
     "SELECT r.id, r.number, r.status, r.receipt_date, s.name AS supplier_name FROM erp_receipts r LEFT JOIN suppliers s ON s.id = r.supplier_id WHERE r.po_id IS NULL AND r.status NOT IN ('Draft', 'QA rejected') ORDER BY r.created_at DESC LIMIT 30");
   const recent = listReceipts(["Awaiting QA", "QA approved", "QA rejected", "Partly approved"], 15);
+  const crm = process.env.CRM_URL?.replace(/\/+$/, "");
 
   const drafts = draftList.length > 0 && (
 
@@ -63,11 +64,11 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
         {g && (
           <div className="mt-4 space-y-2">
             {found.length === 0 ? (
-              <p role="status" className="rounded-xl bg-danger-soft px-4 py-3 font-medium text-danger">{g.gtin ? `GTIN ${g.gtin}` : `“${scan}”`} doesn&apos;t match any product in the CRM yet.{fda ? <span className="mt-1 block font-normal text-ink">{fdaLine(fda)}</span> : null}<span className="mt-1 block text-sm font-normal">If it&apos;s on a PO under another code (comparator, foreign pack), open the PO below and scan it there: you can link the code to the product.</span></p>
+              <p role="status" className="rounded-xl bg-warn-soft px-4 py-3 font-medium text-warn">{g.gtin ? `GTIN ${g.gtin}` : `“${scan}”`} isn&apos;t a product in the CRM yet{g.lot ? ` · lot ${g.lot}` : ""}{g.expiry ? ` · exp ${g.expiry}` : ""}{g.serial ? ` · serial ${g.serial}` : ""}.{fda ? <span className="mt-1 block font-normal text-ink">{fdaLine(fda)}</span> : null}<span className="mt-1 block text-sm font-normal text-ink-2">You can still receive it without a PO: the goods go into Quarantine and the scan is kept. To add the line, the product must be in the CRM ({crm ? <a href={`${crm}/pricing/products${fda ? `?q=${encodeURIComponent(fda.ndc)}` : ""}`} target="_blank" rel="noreferrer" className="font-semibold text-accent underline">Products</a> : "Products"}); if it&apos;s on a PO under another code, open that PO below and scan it there to link the code.</span></p>
             ) : (
               <p role="status" className="rounded-xl bg-good-soft px-4 py-3 font-medium text-good">
                 {found.map((p) => p.name).join(", ")}{g.lot ? ` · lot ${g.lot}` : ""}{g.expiry ? ` · exp ${g.expiry}` : ""}{g.serial ? ` · serial ${g.serial}` : ""}
-                <span className="block text-sm font-normal">{matches.length ? `On ${matches.length} open PO line(s). Choose the PO to receive against:` : "No open PO has this product left to receive. Don't know the PO? Receive without a PO below and link it later."}</span>
+                <span className="block text-sm font-normal">{matches.length ? `On ${matches.length} open PO line(s). Choose the PO to receive against, or receive without a PO:` : "No open PO has this product left to receive. Receive it without a PO now and link the PO later:"}</span>
               </p>
             )}
             {matches.length > 0 && warehouses.length > 0 && (
@@ -91,6 +92,14 @@ export default async function Receive({ searchParams }: { searchParams: Promise<
                   );
                 })}
               </ul>
+            )}
+            {warehouses.length > 0 && (
+              <form action={startReceiptNoPo} className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-dashed border-accent/50 px-4 py-3">
+                <input type="hidden" name="code" value={scan} />
+                <span className="flex-1 text-ink-2">{matches.length ? "Not on any of these POs?" : "No PO?"} Start the receipt now; this pack is counted as the first one.</span>
+                {warehouses.length > 1 ? <Select name="warehouse_id" options={warehouses.map((w) => ({ v: w.id, l: w.code }))} required /> : <input type="hidden" name="warehouse_id" value={warehouses[0].id} />}
+                <button className={btnPrimary}>Receive without PO</button>
+              </form>
             )}
           </div>
         )}

@@ -1,15 +1,16 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePerm, can } from "@/lib/auth/dal";
-import { all, get } from "@/lib/db";
+import { all } from "@/lib/db";
 import { listFiles } from "@/lib/files";
 import { BoxPhotos } from "@/components/box-photos";
-import { getPo, getPoLines, openPos } from "@/lib/crm";
+import { getPo, getPoLines, openPos, productsForCode } from "@/lib/crm";
+import { parseGs1 } from "@/lib/gs1";
+import { lineOption, productOption, type SourceLine } from "@/lib/inventory/receipt-options";
 import { activePeople } from "@/lib/notify";
 import { getReceipt, getReceiptLines, getSignatures } from "@/lib/inventory/receipts";
-import { suggestLocations, itemZone } from "@/lib/inventory/stock";
+import { suggestLocations } from "@/lib/inventory/stock";
 import { CARRIERS, STOCK_TYPES, VEHICLE_OK, YES_NO_NA } from "@/lib/inventory/constants";
-import { getErpSettings } from "@/lib/erp-settings";
 import { MEANINGS } from "@/lib/esign";
 import { addReceiptLines, linkReceiptPo, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
 import { Card, ESign, Empty, Field, Flash, PageHeader, Select, StatusBadge, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input, type SP } from "@/components/ui";
@@ -45,7 +46,6 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const canReceive = can(user, "erp.receive");
   const canQa = can(user, "erp.qa") && r.status === "Awaiting QA";
   const po = getPo(r.po_id);
-  const settings = getErpSettings();
   const people = activePeople();
   const linkable = r.po_id ? [] : openPos().filter((p) => !r.supplier_id || p.supplier_id === r.supplier_id);
   const boxChecked = !!r.box_checked_at;
@@ -66,21 +66,17 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
     "SELECT 'p:' || id AS id, id AS product_id, name AS product_name, NULL AS description, material_id, 1e9 AS quantity, 0 AS received, NULL AS lot_number FROM products WHERE status = 'Active' ORDER BY name LIMIT 500");
   let options: LineOption[] = [];
   if (draft) {
-    options = source.filter((l) => l.product_id).map((l) => {
-      const item = get<{ gtin: string | null; units_per_case: number | null; lot_controlled: number; serial_controlled: number; min_shelf_life_days: number | null }>(
-        "SELECT gtin, units_per_case, lot_controlled, serial_controlled, min_shelf_life_days FROM erp_items WHERE product_id = ?", l.product_id!);
-      const inDraft = r.po_id ? lines.filter((x) => x.po_item_id === l.id).reduce((a, x) => a + x.qty, 0) : 0;
-      const zone = itemZone(l.product_id!);
-      return {
-        id: l.id, product_id: l.product_id!, name: l.product_name ?? l.description ?? "Product", material: l.material_id, gtin: item?.gtin ?? null,
-        codes: all<{ code: string }>("SELECT code FROM erp_item_codes WHERE product_id = ?", l.product_id!).map((c) => c.code),
-        ndc: l.material_id, ordered: l.quantity, remaining: l.quantity - l.received - inDraft,
-        units_per_case: item?.units_per_case ?? null, lot_controlled: item ? !!item.lot_controlled : true, serial_controlled: !!item?.serial_controlled,
-        min_shelf_life_days: item?.min_shelf_life_days ?? settings.default_min_shelf_life_days, po_lot: l.lot_number,
-        ready: !zone ? "Set the storage zone on this item first (Items)." : !item ? "New item: the first scan sets its GTIN." : null,
-        bins: suggestLocations(l.product_id!, "Quarantine", r.warehouse_id, id).map((b) => ({ id: b.id, label: `${b.warehouse_code} / ${b.code} · ${b.zone}` })),
-      };
-    });
+    options = source.filter((l) => l.product_id).map((l) =>
+      lineOption(l as SourceLine & { product_id: string }, r, r.po_id ? lines.filter((x) => x.po_item_id === l.id).reduce((a, x) => a + x.qty, 0) : 0));
+    if (!r.po_id && sp.code) {
+      // The pack scanned on the Receive page: its product comes from the whole master, even past the first 500.
+      const g = parseGs1(String(sp.code));
+      for (const p of productsForCode(g.gtin ?? null, g.gtin ? null : g.plain ?? null, g.nhrn ?? null)) {
+        if (options.some((o) => o.product_id === p.id)) continue;
+        const o = productOption(p.id, r);
+        if (o) options.push(o);
+      }
+    }
   }
 
   const dscsa = (

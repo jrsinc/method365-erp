@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ScanInput } from "@/components/scanner";
 import { parseGs1, ndcMatches } from "@/lib/gs1";
 import { daysUntil } from "@/lib/dates";
-import { lookupCode } from "@/lib/actions/lookup";
+import { findReceiptProduct, lookupCode } from "@/lib/actions/lookup";
 
 export type LineOption = {
   id: string; product_id: string; name: string; material: string | null; gtin: string | null; codes: string[]; ndc: string | null;
@@ -25,7 +25,7 @@ type Group = {
  * the lines with one tap. The server checks everything again (PO quantity, shelf life, serials, EPCIS, bins).
  * epcis: "gtin|serial" → lot from the supplier's EPCIS file, for an instant check.
  */
-export function AddLine({ receiptId, lines, action, initialCode, epcis = {}, noPo = false }: {
+export function AddLine({ receiptId, lines: given, action, initialCode, epcis = {}, noPo = false }: {
   noPo?: boolean;
   receiptId: string; lines: LineOption[]; action: (fd: FormData) => void; initialCode?: string; epcis?: Record<string, string>;
 }) {
@@ -33,6 +33,10 @@ export function AddLine({ receiptId, lines, action, initialCode, epcis = {}, noP
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Receipt without PO: products found in the CRM product master by the scanned code (beyond the list loaded with the page).
+  const [extra, setExtra] = useState<LineOption[]>([]);
+  const extraRef = useRef<LineOption[]>([]);
+  const lines = extra.length ? [...given, ...extra.filter((x) => !given.some((y) => y.id === x.id))] : given;
   const byId = (id: string) => lines.find((l) => l.id === id) ?? null;
   // Scans arrive faster than React re-renders: work on a ref, then publish.
   const ref = useRef<Group[]>([]);
@@ -59,6 +63,7 @@ export function AddLine({ receiptId, lines, action, initialCode, epcis = {}, noP
   const onScan = useCallback((code: string) => {
     const g = parseGs1(code);
     const cur = ref.current;
+    const lines = [...given, ...extraRef.current];
     const known = (c?: string) => (c ? lines.find((l) => l.gtin === c || l.codes.includes(c)) : undefined);
     let match: LineOption | undefined;
     if (g.gtin || g.nhrn) {
@@ -96,15 +101,32 @@ export function AddLine({ receiptId, lines, action, initialCode, epcis = {}, noP
         key, lineId: match?.id ?? "", linkCode: unknownCode, gtin: g.gtin ?? "", lot: g.lot ?? "", expiry: g.expiry ?? "", mfg: g.mfgDate ?? "",
         qty: String(add), serials: g.serial ? [g.serial] : [], bin: match?.bins[0]?.id ?? "", warn,
       }]);
-      if (!match) lookupCode(unknownCode).then((info) => { if (info) setNote(`${unknownCode}: ${info}`); }).catch(() => {});
+      if (!match && noPo) {
+        // Pull the product from the CRM product master by the code: nothing to type or search.
+        findReceiptProduct(receiptId, code).then(({ options, fda }) => {
+          if (options.length) {
+            extraRef.current = [...extraRef.current, ...options.filter((o) => !extraRef.current.some((x) => x.id === o.id))];
+            setExtra(extraRef.current);
+            if (options.length === 1) {
+              const o = options[0];
+              update(key, { lineId: o.id, linkCode: "", bin: o.bins[0]?.id ?? "" });
+              setMsg({ kind: "ok", text: `✓ ${o.name}${g.lot ? ` · lot ${g.lot}` : ""}${g.serial ? ` · serial ${g.serial}` : ""} (from the product master)` });
+            } else setMsg({ kind: "err", text: `Code ${unknownCode} fits ${options.length} products in the master: choose the right one in the list.` });
+          } else {
+            setMsg({ kind: "err", text: `Code ${unknownCode} isn't in the CRM product master. Add the product in the CRM (Products), then scan again.` });
+            if (fda) setNote(`${unknownCode}: ${fda}`);
+          }
+        }).catch(() => {});
+      } else if (!match) lookupCode(unknownCode).then((info) => { if (info) setNote(`${unknownCode}: ${info}`); }).catch(() => {});
     }
     setNote(g.linear ? "That was the long (UPC) barcode: it has no lot, expiry or serial. Scan the square 2D code, or type lot and expiry in the list."
       : g.guessed ? "The scanner didn't send the separator between fields: check lot and serial in the list." : null);
     setMsg(match
       ? { kind: warn ? "err" : "ok", text: warn ?? `✓ ${match.name}${g.lot ? ` · lot ${g.lot}` : ""}${g.serial ? ` · serial ${g.serial}` : ""}${hasEpcis && g.serial ? " · in EPCIS ✓" : ""}` }
-      : { kind: "err", text: `Code ${unknownCode} isn't linked to ${noPo ? "a product" : "a line on this PO"} yet: choose it in the list (check the name on the pack). The code is linked when you add.` });
+      : noPo ? { kind: "ok", text: `Looking up ${unknownCode} in the product master…` }
+      : { kind: "err", text: `Code ${unknownCode} isn't linked to a line on this PO yet: choose it in the list (check the name on the pack). The code is linked when you add.` });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, epcis, noPo]);
+  }, [given, epcis, noPo, receiptId]);
 
   // A product scanned on the Receive page (to find its PO) counts as the first pack.
   const first = useRef(false);
