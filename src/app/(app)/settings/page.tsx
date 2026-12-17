@@ -1,4 +1,6 @@
 import { requirePerm } from "@/lib/auth/dal";
+import { SLI_SETTINGS, getSliSettings } from "@/lib/sli";
+import { saveSliSettings } from "@/lib/actions/sli";
 import { all } from "@/lib/db";
 import { getErpSettings } from "@/lib/erp-settings";
 import { activePeople, receivingWatchers, watchers } from "@/lib/notify";
@@ -13,6 +15,7 @@ export const metadata = { title: "Settings" };
 
 export default async function Settings({ searchParams }: { searchParams: Promise<SP> }) {
   await requirePerm("erp.settings");
+  const sli = getSliSettings();
   const people = activePeople();
   const recvWatchers = receivingWatchers();
   const tempWatchers = watchers("temperature_notify");
@@ -107,6 +110,19 @@ export default async function Settings({ searchParams }: { searchParams: Promise
             <input name="default_min_shelf_life_days" type="number" min={0} defaultValue={s.default_min_shelf_life_days} className={input} />
           </Field>
           <button className={btnPrimary}>Save rules</button>
+        </form>
+      </Card>
+      <Card title="SLI company details (Shipper's Letter of Instructions)">
+        <p className="mb-3 text-ink-2">Filled into every SLI as the exporter (USPPI). Each SLI can still be changed before it is downloaded.</p>
+        <form action={saveSliSettings} className="grid gap-3 sm:grid-cols-2">
+          {SLI_SETTINGS.map(([k, label]) => (
+            <Field key={k} label={label}>
+              {k === "usppi_address" || k === "forwarder" || k === "instructions"
+                ? <textarea name={k} defaultValue={sli[k]} className={`${input} min-h-24 py-2`} />
+                : <input name={k} defaultValue={sli[k]} className={input} />}
+            </Field>
+          ))}
+          <div><button className={btnPrimary}>Save SLI details</button></div>
         </form>
       </Card>
       <Card title="Temperature monitoring points">

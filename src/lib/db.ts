@@ -407,6 +407,15 @@ function migrateErp(db: DatabaseSync) {
       if (!(db.prepare("SELECT 1 FROM pragma_table_info('erp_receipts') WHERE name = ?").get(col.split(" ")[0]))) db.exec(`ALTER TABLE erp_receipts ADD COLUMN ${col}`);
     }
   }
+  if (current < 12) {
+    // Shipper's Letter of Instructions per shipment: the boxes as saved (JSON); without a row it is filled automatically.
+    db.exec(`CREATE TABLE IF NOT EXISTS erp_slis (
+      shipment_id TEXT PRIMARY KEY REFERENCES erp_shipments(id) ON DELETE CASCADE,
+      data TEXT NOT NULL,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

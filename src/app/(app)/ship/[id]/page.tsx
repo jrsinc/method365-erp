@@ -69,6 +69,7 @@ export default async function ShipmentPage({ params, searchParams }: { params: P
         sub={<>SO <b>{so?.number}</b> · {so?.account_name} · {s.warehouse_code} · <StatusBadge status={s.status} /></>}
         actions={<>
           <Link href={`/print/shipment/${id}`} target="_blank" className={btnSecondary}>Print Distribution Checklist</Link>
+          <Link href={`/ship/${id}/sli`} className={btnSecondary}>SLI (export)</Link>
           {(s.status === "Checked" || s.status === "Packed" || s.status === "Shipped") && <Link href={`/print/pedigree/${id}`} target="_blank" className={btnSecondary}>Certificate of Pedigree</Link>}
         </>}
       />
