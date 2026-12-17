@@ -1,5 +1,5 @@
 import { requireUser, can } from "@/lib/auth/dal";
-import { roleLabel } from "@/lib/roles";
+import { userRoleLabel } from "@/lib/roles";
 import { NAV } from "@/lib/nav";
 import { SideNav, BottomNav } from "@/components/nav-links";
 import { Bell } from "@/components/bell";
@@ -32,7 +32,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <Bell initial={notices} />
             <div className="hidden text-right leading-tight sm:block">
               <p className="text-sm font-medium">{user.name}</p>
-              <p className="text-xs text-ink-3">{roleLabel(user.role)}</p>
+              <p className="text-xs text-ink-3">{userRoleLabel(user)}</p>
             </div>
             <span className="grid size-10 place-items-center rounded-full text-sm font-semibold text-white" style={{ background: user.avatar_color }} aria-hidden="true">
               {user.name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase()}

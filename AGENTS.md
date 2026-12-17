@@ -5,8 +5,10 @@
   listed in CRM-CHANGES.md.
 * A change that touches both apps: change the CRM first, raise its `SCHEMA_VERSION` if a shared table changed, then
   set `EXPECTED_CRM_SCHEMA_VERSION` in `src/lib/schema.ts` to match.
-* No admin panel here: users, roles, security and backups stay in the CRM. ERP permissions are listed in
-  `src/lib/permissions.ts` and must match `ERP_PERMISSIONS` in the CRM's `src/lib/config.ts`.
+* Users, security and backups stay in the CRM. **ERP access is the ERP's own** (decided by the owner, Dec 2026):
+  every active CRM user can open the ERP, and an ERP role (tables `erp_roles`, `erp_user_roles`, edited on the ERP's
+  /access page by users with `erp.access`) decides the modules. It does not follow the CRM's roles; CRM Super Admins
+  have everything. Permissions are listed in `src/lib/permissions.ts`; check them with `can()` / `userHas()`.
 * Every server page and action checks the user (`requireUser` / `requirePerm` in `src/lib/auth/dal.ts`); the proxy is
   only an optimistic redirect.
 * Record every ERP action in the shared audit trail with `audit()` and an `erp.` action name. Never put passwords,

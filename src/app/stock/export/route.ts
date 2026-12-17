@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { roleHas } from "@/lib/roles";
+import { userHas } from "@/lib/roles";
 import { audit } from "@/lib/audit";
 import { STOCK_COLUMNS, stockFilter, stockRows, stockTable } from "@/lib/inventory/queries";
 import { toXlsx } from "@/lib/xlsx";
@@ -9,7 +9,7 @@ import { toCsv } from "@/lib/inventory/reports";
 /** Stock table as Excel (.xlsx) or CSV, with the same filters and sort as the Stock page. */
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
-  if (!user || !roleHas(user.role, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
+  if (!user || !userHas(user, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
   const f = stockFilter(Object.fromEntries(req.nextUrl.searchParams));
   const rows = stockRows(stockTable(f));
   const total = rows.reduce((t, r) => t + (r[10] as number), 0);

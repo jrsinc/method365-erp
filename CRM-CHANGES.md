@@ -69,7 +69,9 @@ The ERP reads `users`, `roles`, `sessions`, `settings` and the order/product tab
 * Each ERP session is tied to the CRM session that handed it over. Every ERP request checks that this CRM session
   still exists and hasn't expired, and that the user is still active. So signing out of the CRM, the CRM revoking a
   user's sessions (password change, deactivation, restore) or the CRM session expiring ends the ERP session too.
-* Every request also checks the user's role still has `erp.view` (roles are cached for 30 seconds).
+* Since ERP schema 15 the ERP no longer uses the ERP permissions on the CRM's roles (changes 1, 8, 9, 10 above are unused):
+  every active CRM user can open the ERP, and ERP roles are kept and edited in the ERP itself (/access). Schema 15
+  copied each CRM role's ERP permissions once, so nobody lost access on the switch-over. The CRM may drop them later.
 
 ## Rule for later CRM releases
 

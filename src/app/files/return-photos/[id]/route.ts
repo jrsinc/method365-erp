@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { roleHas } from "@/lib/roles";
+import { userHas } from "@/lib/roles";
 import { listFiles, readFile } from "@/lib/files";
 import { getReturn } from "@/lib/inventory/returns";
 import { photoPdf } from "@/lib/pdf";
@@ -9,7 +9,7 @@ import { audit } from "@/lib/audit";
 /** All photos of a returned shipment in one PDF, headed with the return, client, protocol and site. */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
-  if (!user || !roleHas(user.role, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
+  if (!user || !userHas(user, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
   const { id } = await params;
   const r = getReturn(id);
   if (!r) return new NextResponse("Not found", { status: 404 });

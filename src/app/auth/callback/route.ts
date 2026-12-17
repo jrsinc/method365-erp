@@ -4,7 +4,6 @@ import { get } from "@/lib/db";
 import { sha256, safeEqual } from "@/lib/crypto";
 import { clearCookie, erpUrl, safeNext, stateCookieName } from "@/lib/auth/config";
 import { createSession } from "@/lib/auth/session";
-import { roleHas } from "@/lib/roles";
 import { audit } from "@/lib/audit";
 
 /**
@@ -48,13 +47,7 @@ export async function GET(req: NextRequest) {
     row.crm_session_hash, row.user_id,
   );
   if (!crm || !crm.active) return fail("crm-session-ended", row.user_id);
-  if (!roleHas(crm.role, "erp.view")) {
-    await audit({ id: row.user_id, email: "" }, "erp.login.denied", "erp_sessions", null, { reason: "no erp.view permission" });
-    const res = NextResponse.redirect(`${base}/no-access`, 303);
-    res.cookies.set(stateCookieName(), "", clearCookie());
-    return res;
-  }
-
+  // Every active CRM user may open the ERP; the ERP role (Access page) decides what they can do there.
   const h = await headers();
   const ip = h.get("cf-connecting-ip") ?? h.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
   await createSession(row.user_id, row.crm_session_hash, crm.expires_at, ip, h.get("user-agent")?.slice(0, 300) ?? null);

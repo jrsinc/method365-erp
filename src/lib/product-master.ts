@@ -1,6 +1,6 @@
 import "server-only";
 import { all, get, newId, run, tx } from "./db";
-import { getRoles } from "./roles";
+import { getCrmRoles } from "./roles";
 import type { SessionUser } from "./auth/session";
 import type { LookupFields } from "./product-register";
 
@@ -44,7 +44,7 @@ export function productWithMaterialId(materialId: string | null | undefined): Ma
 /** The CRM role check for a CRM permission (the CRM's roles table; SUPER_ADMIN has everything). */
 function crmCan(role: string, perm: string) {
   if (role === "SUPER_ADMIN") return true;
-  const p = getRoles().find((r) => r.key === role)?.permissions ?? [];
+  const p = getCrmRoles().find((r) => r.key === role)?.permissions ?? [];
   return p === "*" || (Array.isArray(p) && p.includes(perm));
 }
 

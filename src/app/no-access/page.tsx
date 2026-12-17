@@ -11,7 +11,7 @@ export default async function NoAccess({ searchParams }: { searchParams: Promise
       {reason === "password" ? (
         <p>Your password must be changed before you can use the ERP. Change it in the CRM, then come back.</p>
       ) : perm ? (
-        <p>Your role can&apos;t use this part of the ERP. Ask a Super Admin to add it to your role on the CRM&apos;s Access roles page.</p>
+        <p>Your role can&apos;t use this part of the ERP. Ask whoever manages ERP access to change your ERP role (ERP → Access).</p>
       ) : (
         <p>Your role doesn&apos;t include the ERP. Ask a Super Admin to give your role <b>Open the ERP</b> on the CRM&apos;s Access roles page.</p>
       )}

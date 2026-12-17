@@ -450,6 +450,35 @@ function migrateErp(db: DatabaseSync) {
       INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('supplier_return', 'RTS-'), ('credit_note', 'CN-');
     `);
   }
+  if (current < 15) {
+    // ERP access roles live in the ERP (not the CRM). Every CRM user can open the ERP; the ERP role decides the modules.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS erp_roles (
+        key TEXT PRIMARY KEY, label TEXT NOT NULL, description TEXT, permissions TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS erp_user_roles (
+        user_id TEXT PRIMARY KEY, role_key TEXT NOT NULL REFERENCES erp_roles(key), set_by TEXT, set_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT OR IGNORE INTO erp_roles(key, label, description, permissions) VALUES
+        ('BASIC', 'Basic (view only)', 'Every user without another ERP role: can open the ERP and look up stock, items and reports.', '["erp.view"]');
+    `);
+    // One-time copy of today's ERP permissions from the CRM roles, so nobody loses access on the switch-over.
+    const crmRoles = db.prepare("SELECT key, label, permissions FROM roles").all() as { key: string; label: string; permissions: string }[];
+    const addRole = db.prepare("INSERT OR IGNORE INTO erp_roles(key, label, permissions) VALUES (?,?,?)");
+    const kept = new Set<string>();
+    for (const r of crmRoles) {
+      if (r.key === "SUPER_ADMIN") continue;
+      let perms: string[] = [];
+      try { const v = JSON.parse(r.permissions); perms = v === "*" ? ["*"] : Array.isArray(v) ? v.filter((x: unknown) => typeof x === "string" && x.startsWith("erp.")) : []; } catch { /* none */ }
+      if (perms.includes("*")) perms = ["*"];
+      if (!perms.length || (perms.length === 1 && perms[0] === "erp.view")) continue;
+      addRole.run(r.key, r.label, JSON.stringify(perms));
+      kept.add(r.key);
+    }
+    const setUser = db.prepare("INSERT OR IGNORE INTO erp_user_roles(user_id, role_key, set_by) VALUES (?,?,'migration')");
+    for (const u of db.prepare("SELECT id, role FROM users").all() as { id: string; role: string }[]) if (kept.has(u.role)) setUser.run(u.id, u.role);
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

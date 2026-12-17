@@ -1,13 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { roleHas } from "@/lib/roles";
+import { userHas } from "@/lib/roles";
 import { all } from "@/lib/db";
 import { searchOpenPos } from "@/lib/crm";
 
 /** Type-ahead for the Receive page: open POs matching the text (PO #, supplier, vendor ref, product, NDC). */
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
-  if (!user || !roleHas(user.role, "erp.receive")) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  if (!user || !userHas(user, "erp.receive")) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   const q = (req.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 80);
   if (q.length < 2) return NextResponse.json({ results: [] });
   const pos = searchOpenPos(q).slice(0, 8).map((po) => ({

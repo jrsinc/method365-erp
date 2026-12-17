@@ -1,12 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { roleHas } from "@/lib/roles";
+import { userHas } from "@/lib/roles";
 import { REPORTS, runReport, toCsv, type ReportKey } from "@/lib/inventory/reports";
 import { audit } from "@/lib/audit";
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
-  if (!user || !roleHas(user.role, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
+  if (!user || !userHas(user, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
   const sp = req.nextUrl.searchParams;
   const key = (sp.get("r") ?? "") as ReportKey;
   if (!(key in REPORTS)) return new NextResponse("Unknown report", { status: 400 });

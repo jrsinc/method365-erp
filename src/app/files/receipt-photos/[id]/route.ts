@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { roleHas } from "@/lib/roles";
+import { userHas } from "@/lib/roles";
 import { all } from "@/lib/db";
 import { listFiles, readFile } from "@/lib/files";
 import { getReceipt } from "@/lib/inventory/receipts";
@@ -11,7 +11,7 @@ import { audit } from "@/lib/audit";
 /** All box photos of a receipt merged into one PDF, each page headed with the product name and NDC. */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
-  if (!user || !roleHas(user.role, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
+  if (!user || !userHas(user, "erp.view")) return new NextResponse("Not signed in", { status: 401 });
   const { id } = await params;
   const r = getReceipt(id);
   if (!r) return new NextResponse("Not found", { status: 404 });
