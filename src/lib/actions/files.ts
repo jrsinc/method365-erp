@@ -12,6 +12,8 @@ const ENTITIES: Record<string, (u: Parameters<typeof can>[0]) => boolean> = {
   erp_shipments: (u) => can(u, "erp.ship") || can(u, "erp.qa"),
   erp_returns: (u) => can(u, "erp.receive") || can(u, "erp.qa"),
   erp_dispositions: (u) => can(u, "erp.store") || can(u, "erp.qa"),
+  erp_supplier_returns: (u) => can(u, "erp.store") || can(u, "erp.receive") || can(u, "erp.qa"),
+  erp_credit_notes: (u) => can(u, "erp.ship") || can(u, "erp.approve"),
 };
 
 export async function uploadFile(fd: FormData) {

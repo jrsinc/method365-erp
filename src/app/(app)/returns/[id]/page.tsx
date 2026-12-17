@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePerm, can } from "@/lib/auth/dal";
+import { createCreditNote } from "@/lib/actions/customer-returns";
+import { creditNotesOfReturn, money } from "@/lib/credit-notes";
 import { all } from "@/lib/db";
 import { listFiles } from "@/lib/files";
 import { userName } from "@/lib/crm";
@@ -264,6 +266,20 @@ export default async function ReturnPage({ params, searchParams }: { params: Pro
           )}
         </Card>
       )}
+
+      {(r.shipment_id || r.account_id) && (() => {
+        const cns = creditNotesOfReturn(id);
+        return (
+          <Card title="Credit note to the customer">
+            {cns.length > 0 && <ul className="mb-3 space-y-1">{cns.map((c) => <li key={c.id}><Link href={`/credit-notes/${c.id}`} className="font-semibold text-accent underline">{c.number}</Link> · {c.currency} {money(c.total)} · <StatusBadge status={c.status} /></li>)}</ul>}
+            {can(user, "erp.ship") && cns.length === 0 && (
+              <form action={createCreditNote}><input type="hidden" name="return_id" value={id} />
+                <p className="mb-2 text-sm text-ink-2">Drafted from what came back (or, before it arrives, what was shipped) at the sales order price; check it, then a manager issues it.</p>
+                <button className={btnSecondary}>Draft credit note</button></form>
+            )}
+          </Card>
+        );
+      })()}
 
       {sigs.length > 0 && (
         <Card title="Signatures">

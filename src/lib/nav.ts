@@ -7,6 +7,8 @@ export const NAV: NavItem[] = [
   { href: "/", label: "Home", perm: "erp.view", icon: "M3 11.5 12 4l9 7.5M5 10v10h5v-6h4v6h5V10" },
   { href: "/receive", label: "Receive", perm: "erp.receive", icon: "M12 3v12m0 0-4-4m4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" },
   { href: "/returns", label: "Returns", perm: "erp.receive", icon: "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3" },
+  { href: "/supplier-returns", label: "Supplier returns", perm: "erp.store", icon: "M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3" },
+  { href: "/credit-notes", label: "Credit notes", perm: "erp.ship", icon: "M6 3h9l4 4v14H6zM9 12h6M9 16h6M14 3v5h5" },
   { href: "/dispositions", label: "Disposition", perm: "erp.store", icon: "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3" },
   { href: "/stock", label: "Stock", perm: "erp.view", icon: "M3 7.5 12 3l9 4.5v9L12 21l-9-4.5v-9ZM3 7.5l9 4.5 9-4.5M12 12v9" },
   { href: "/items", label: "Items", perm: "erp.view", icon: "M4 6h16M4 12h16M4 18h10" },

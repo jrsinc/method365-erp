@@ -423,6 +423,33 @@ function migrateErp(db: DatabaseSync) {
       if (!(db.prepare("SELECT 1 FROM pragma_table_info('erp_receipt_lines') WHERE name = ?").get(col.split(" ")[0]))) db.exec(`ALTER TABLE erp_receipt_lines ADD COLUMN ${col}`);
     }
   }
+  if (current < 14) {
+    // Packs found damaged at receiving go straight to a red bin (not to QA) and back to the supplier.
+    for (const col of ["damaged INTEGER", "damage_note TEXT", "supplier_return_id TEXT"]) {
+      if (!(db.prepare("SELECT 1 FROM pragma_table_info('erp_receipt_lines') WHERE name = ?").get(col.split(" ")[0]))) db.exec(`ALTER TABLE erp_receipt_lines ADD COLUMN ${col}`);
+    }
+    db.exec(`
+      -- Return to supplier (RTS): rejected or damaged goods of a receipt going back, under the supplier's RA.
+      CREATE TABLE IF NOT EXISTS erp_supplier_returns (
+        id TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'Awaiting RA',
+        receipt_id TEXT REFERENCES erp_receipts(id), po_id TEXT, supplier_id TEXT, warehouse_id TEXT NOT NULL REFERENCES erp_warehouses(id),
+        reason TEXT, supplier_told_by TEXT, supplier_told_at TEXT, supplier_contact TEXT,
+        ra_number TEXT, ra_date TEXT, ra_by TEXT, ra_at TEXT, ship_to TEXT,
+        checklist TEXT, checked_by TEXT, checked_at TEXT,
+        carrier TEXT, waybill TEXT, shipped_by TEXT, shipped_at TEXT, notes TEXT,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_erp_supplier_returns_status ON erp_supplier_returns(status);
+      -- Customer credit notes (after a customer rejects / returns a shipment).
+      CREATE TABLE IF NOT EXISTS erp_credit_notes (
+        id TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'Draft',
+        return_id TEXT REFERENCES erp_returns(id), shipment_id TEXT, so_id TEXT, account_id TEXT,
+        bill_to TEXT, currency TEXT, reason TEXT, lines TEXT NOT NULL DEFAULT '[]', total REAL NOT NULL DEFAULT 0,
+        issued_by TEXT, issued_at TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT OR IGNORE INTO erp_numbering(entity, prefix) VALUES ('supplier_return', 'RTS-'), ('credit_note', 'CN-');
+    `);
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

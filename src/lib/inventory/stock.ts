@@ -128,17 +128,17 @@ function movement(userId: string, type: string, s: { product_id: string; lot_id:
 /** New stock from a receipt (always Quarantine, rule R2). */
 export function receiveStock(userId: string, p: {
   product_id: string; lot_id: string | null; location_id: string; qty: number; unit_cost: number | null; currency: string | null; receipt_line_id: string;
-}, ref: Ref) {
+}, ref: Ref, status: StockStatus = "Quarantine") {
   if (!(p.qty > 0)) throw new StockError("Quantity must be more than 0.");
   const receiptId = get<{ receipt_id: string }>("SELECT receipt_id FROM erp_receipt_lines WHERE id = ?", p.receipt_line_id)?.receipt_id ?? null;
-  const problem = putawayProblem(p.product_id, getLocation(p.location_id), "Quarantine", receiptId);
+  const problem = putawayProblem(p.product_id, getLocation(p.location_id), status, receiptId);
   if (problem) throw new StockError(problem);
   const id = newId();
   run(
     "INSERT INTO erp_stock(id, product_id, lot_id, location_id, status, qty, unit_cost, currency, received_at, receipt_line_id) VALUES (?,?,?,?,?,?,?,?,datetime('now'),?)",
-    id, p.product_id, p.lot_id, p.location_id, "Quarantine", p.qty, p.unit_cost, p.currency, p.receipt_line_id,
+    id, p.product_id, p.lot_id, p.location_id, status, p.qty, p.unit_cost, p.currency, p.receipt_line_id,
   );
-  movement(userId, "receive", p, { loc: null, status: null }, { loc: p.location_id, status: "Quarantine" }, p.qty, ref);
+  movement(userId, "receive", p, { loc: null, status: null }, { loc: p.location_id, status }, p.qty, ref);
   return id;
 }
 

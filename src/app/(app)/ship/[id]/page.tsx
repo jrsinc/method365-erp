@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePerm, can } from "@/lib/auth/dal";
+import { get } from "@/lib/db";
+import { issueCustomerRa } from "@/lib/actions/customer-returns";
 import { userName } from "@/lib/crm";
 import { getSignatures } from "@/lib/inventory/receipts";
 import { ANSWERS, S2, S3, S4, TEMP_CLASSES, getPicks, getShipment, getSo, parseAnswers } from "@/lib/inventory/shipments";
@@ -74,6 +76,19 @@ export default async function ShipmentPage({ params, searchParams }: { params: P
         </>}
       />
       <Flash sp={sp} />
+      {s.status === "Shipped" && (canShip || can(user, "erp.receive")) && (() => {
+        const ra = get<{ id: string; number: string; status: string }>("SELECT id, number, status FROM erp_returns WHERE shipment_id = ? AND status NOT IN ('Cancelled', 'Closed') ORDER BY created_at DESC LIMIT 1", id);
+        return ra ? <p className="mb-4 rounded-xl bg-warn-soft px-4 py-3 text-warn">Customer return: <Link href={`/returns/${ra.id}`} className="font-semibold underline">RA {ra.number}</Link> · {ra.status}</p> : (
+          <details className="mb-4 rounded-xl border border-line p-3">
+            <summary className="cursor-pointer font-semibold text-danger">Customer rejected this shipment? Issue an RA</summary>
+            <form action={issueCustomerRa} className="mt-3 flex flex-wrap gap-2">
+              <input type="hidden" name="shipment_id" value={id} />
+              <input name="reason" required placeholder="Why (e.g. temperature excursion in transit, wrong product, damaged)" className={`${input} flex-1`} />
+              <button className={btnDanger}>Issue RA</button>
+            </form>
+          </details>
+        );
+      })()}
 
       {s.status !== "Cancelled" && (
         <ol className="mb-4 grid grid-cols-5 gap-1 text-center text-xs font-semibold sm:text-sm">

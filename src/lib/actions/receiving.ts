@@ -7,7 +7,7 @@ import { audit } from "../audit";
 import { done, fail, num, opt, text } from "../flash";
 import { getPo, getPoLines, getSupplier } from "../crm";
 import { PO_OPEN, REJECT_ACTIONS, STOCK_TYPES, SUPPLIER_OK, VEHICLE_OK, YES_NO_NA } from "../inventory/constants";
-import { StockError, getLocation, lotId, moveStock, putawayProblem, receiveStock, returnToSupplierStock } from "../inventory/stock";
+import { StockError, getLocation, lotId, moveStock, putawayProblem, receiveStock } from "../inventory/stock";
 import { getReceipt, getReceiptLines } from "../inventory/receipts";
 import { getErpSettings, nextNumber } from "../erp-settings";
 import { sign, verifySigner } from "../esign";
@@ -18,6 +18,7 @@ import { gtinFromNdc, validGtin } from "../gs1";
 import { zoneFromTempRequirement } from "../inventory/constants";
 import { notifyPeople, qaPeople, receivingWatchers, watchers } from "../notify";
 import { receiveSteps, stepDone } from "../inventory/receive-steps";
+import { supplierReturnFor } from "../inventory/supplier-returns";
 
 /**
  * Items on a PO that the ERP doesn't know yet get an erp_items row, with the GTIN worked out from the NDC
@@ -610,6 +611,7 @@ export async function postReceipt(fd: FormData) {
   if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: the receipt was not signed or posted.");
 
   let number = "";
+  let rts = null as { id: string; number: string; created: boolean } | null;
   try {
     tx(() => {
       // Still a draft? (two people posting at once)
@@ -618,9 +620,16 @@ export async function postReceipt(fd: FormData) {
       for (const l of lines) {
         receiveStock(user.id, {
           product_id: l.product_id, lot_id: l.lot_id, location_id: l.location_id!, qty: l.qty, unit_cost: l.unit_cost, currency: l.currency, receipt_line_id: l.id,
-        }, { ref_type: "receipt", ref_id: id, ref_number: number });
+        }, { ref_type: "receipt", ref_id: id, ref_number: number, reason: l.damaged ? `Damaged at receipt: ${l.damage_note ?? ""}` : null }, l.damaged ? "Damaged" : "Quarantine");
       }
-      run("UPDATE erp_receipts SET status = 'Awaiting QA', number = ?, received_by = ?, received_at = datetime('now') WHERE id = ?", number, user.id, id);
+      // Damaged packs skip QA: straight onto a return to the supplier (PO stays open for the replacement).
+      const dmg = lines.filter((l) => l.damaged);
+      if (dmg.length) {
+        rts = supplierReturnFor(user.id, r, "Damaged at receipt");
+        for (const l of dmg) run("UPDATE erp_receipt_lines SET supplier_return_id = ? WHERE id = ?", rts.id, l.id);
+      }
+      run("UPDATE erp_receipts SET status = ?, number = ?, received_by = ?, received_at = datetime('now') WHERE id = ?",
+        dmg.length === lines.length ? "Damaged on arrival" : "Awaiting QA", number, user.id, id);
       sign(user, "erp_receipts", id, "received", { number, lines: lines.map((l) => [l.product_id, l.lot, l.expiry, l.qty, l.location_id]) });
 
       // Agreed CRM write: purchase order status follows what has been received.
@@ -642,8 +651,13 @@ export async function postReceipt(fd: FormData) {
   if (r.po_id) await audit(user, "erp.po.status", "purchase_orders", r.po_id, { po: r.po_number, by_receipt: number, status: getPo(r.po_id)?.status });
   const qtyAll = lines.reduce((a, l) => a + l.qty, 0);
   notifyPeople([r.notify_to, ...receivingWatchers()], `${number} received by ${user.name}: ${qtyAll} unit(s)${r.supplier_name ? ` from ${r.supplier_name}` : ""}${r.po_number ? `, PO ${r.po_number}` : ", NO PO yet: link it"}. In quarantine for QA.`, back, user.id);
+  if (rts) {
+    const dmg = lines.filter((l) => l.damaged);
+    await audit(user, "erp.rts.create", "erp_supplier_returns", rts.id, { number: rts.number, receipt: number, reason: "Damaged at receipt", lines: dmg.map((l) => ({ product: l.product_name, lot: l.lot, qty: l.qty })) });
+    notifyPeople([r.notify_to, ...receivingWatchers(), ...qaPeople()], `${number}: ${dmg.reduce((a, l) => a + l.qty, 0)} pack(s) damaged on arrival${r.supplier_name ? ` from ${r.supplier_name}` : ""}. Return ${rts.number}: tell the supplier and get the RA${r.po_number ? `; PO ${r.po_number} stays open for the replacement` : ""}.`, `/supplier-returns/${rts.id}`, user.id);
+  }
   revalidatePath("/receive");
-  done(back, `Posted ${number}. The goods are in Quarantine until QA approves. Print the Goods Receipt Report for signing.`);
+  done(back, `Posted ${number}. ${lines.some((l) => !l.damaged) ? "The good packs are in Quarantine until QA approves. " : ""}${rts ? `Damaged packs: return ${rts.number}. ` : ""}Print the Goods Receipt Report for signing.`);
 }
 
 /** QA decision per line (release / reject), four-eyes: QA can't approve a receipt they received. */
@@ -657,7 +671,7 @@ export async function qaDecideReceipt(fd: FormData) {
     await audit(user, "erp.qa.denied", "erp_receipts", id, { reason: "four-eyes: same person received the goods" });
     fail(back, "You received these goods, so you can't approve them. Another QA person must review (four-eyes rule).");
   }
-  const lines = getReceiptLines(id);
+  const lines = getReceiptLines(id).filter((l) => !l.decision);
   const decisions = lines.map((l) => ({
     line: l,
     decision: text(fd.get(`decision_${l.id}`)),
@@ -685,6 +699,7 @@ export async function qaDecideReceipt(fd: FormData) {
   if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: nothing was approved.");
 
   const allRelease = decisions.every((d) => d.decision === "release");
+  let rts = null as { id: string; number: string; created: boolean } | null;
   const status = allRelease ? "QA approved" : decisions.every((d) => d.decision === "reject") ? "QA rejected" : "Partly approved";
   try {
     tx(() => {
@@ -699,6 +714,11 @@ export async function qaDecideReceipt(fd: FormData) {
           rej ? "Rejected" : "Released", rej ? d.action : null, rej && d.replacement && d.line.po_item_id ? 1 : null, d.line.id);
       }
       run("UPDATE erp_receipts SET status = ?, qa_by = ?, qa_at = datetime('now'), qa_note = ? WHERE id = ?", status, user.id, note, id);
+      const back2 = decisions.filter((d) => d.decision === "reject" && d.action === "Return to supplier");
+      if (back2.length) {
+        rts = supplierReturnFor(user.id, r, `Rejected by QA: ${note}`);
+        for (const d of back2) run("UPDATE erp_receipt_lines SET supplier_return_id = ? WHERE id = ?", rts.id, d.line.id);
+      }
       // A replacement is coming: the rejected quantity is open again on the PO (agreed CRM write: PO status).
       if (r.po_id && decisions.some((d) => d.decision === "reject" && d.replacement && d.line.po_item_id)) {
         const po = getPo(r.po_id);
@@ -712,41 +732,72 @@ export async function qaDecideReceipt(fd: FormData) {
     throw e;
   }
   await audit(user, "erp.receipt.qa", "erp_receipts", id, { number: r.number, status, note, lines: decisions.map((d) => ({ product: d.line.product_name, lot: d.line.lot, decision: d.decision, ...(d.decision === "reject" ? { action: d.action, replacement: d.replacement } : {}) })) });
+  if (rts) {
+    await audit(user, "erp.rts.create", "erp_supplier_returns", rts.id, { number: rts.number, receipt: r.number, reason: "Rejected by QA" });
+    notifyPeople([r.notify_to, ...receivingWatchers()], `${r.number}: QA rejected goods to go back to ${r.supplier_name ?? "the supplier"}. Return ${rts.number}: tell the supplier and get the RA.`, `/supplier-returns/${rts.id}`, user.id);
+  }
   const reps = decisions.filter((d) => d.decision === "reject" && d.replacement && d.line.po_item_id);
   if (reps.length) notifyPeople([r.notify_to, ...receivingWatchers()], `${r.number}: QA rejected ${reps.map((d) => d.line.product_name).join(", ")}. A replacement is expected from ${r.supplier_name ?? "the supplier"}; PO ${r.po_number} stays open for it.`, back, user.id);
   revalidatePath("/quality");
   done(back, `${r.number}: ${status}.`);
 }
 
-/** Rejected goods of a receipt sent back to the supplier (carrier, waybill / RMA). Signed with the password. */
-export async function returnRejectedToSupplier(fd: FormData) {
+/** Goods kept in the reject area: the supplier now wants them back, so they go onto a return to supplier. */
+export async function keptToSupplierReturn(fd: FormData) {
   const user = await requirePerm("erp.store");
   const id = text(fd.get("id"));
   const back = page(id);
-  const lineId = text(fd.get("line_id"));
   const r = getReceipt(id);
-  const line = getReceiptLines(id).find((l) => l.id === lineId);
-  if (!r || !line || line.decision !== "Rejected") fail(back, "That line wasn't rejected by QA.");
-  if (line!.returned_at) fail(back, "Already sent back to the supplier.");
-  const carrier = text(fd.get("carrier"), 80).trim();
-  const ref = text(fd.get("return_ref"), 120).trim();
-  if (!carrier || !ref) fail(back, "Give the courier and the waybill / RMA number of the return.");
-  if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: nothing was sent.");
-  const rows = all<{ id: string; qty: number }>("SELECT id, qty FROM erp_stock WHERE receipt_line_id = ? AND status IN ('Rejected','Damaged','Returned')", lineId);
-  if (!rows.length) fail(back, "No rejected stock of this line is left in the warehouse (moved or already gone).");
-  const qty = rows.reduce((a, x) => a + x.qty, 0);
-  const refText = `${carrier} ${ref}`;
-  try {
-    tx(() => {
-      for (const x of rows) returnToSupplierStock(user.id, x.id, x.qty, { ref_type: "receipt", ref_id: id, ref_number: r!.number, reason: `Returned to supplier: ${refText}` });
-      run("UPDATE erp_receipt_lines SET reject_action = 'Return to supplier', returned_by = ?, returned_at = datetime('now'), return_ref = ? WHERE id = ?", user.id, refText, lineId);
-      sign(user, "erp_receipts", id, "returned_supplier", { line: lineId, qty, ref: refText });
-    });
-  } catch (e) {
-    if (e instanceof StockError) fail(back, e.message);
-    throw e;
-  }
-  await audit(user, "erp.receipt.return_supplier", "erp_receipts", id, { number: r!.number, product: line!.product_name, lot: line!.lot, qty, ref: refText, replacement: !!line!.replacement });
-  revalidatePath(back);
-  done(back, `${qty} unit(s) of ${line!.product_name} sent back to the supplier (${refText}).`);
+  const line = getReceiptLines(id).find((l) => l.id === text(fd.get("line_id")));
+  if (!r || !line || line.decision !== "Rejected" || line.supplier_return_id) fail(back, "That line isn't waiting in the reject area.");
+  let rts = null as { id: string; number: string; created: boolean } | null;
+  tx(() => {
+    rts = supplierReturnFor(user.id, r!, "Supplier asked for the rejected goods back");
+    run("UPDATE erp_receipt_lines SET supplier_return_id = ?, reject_action = 'Return to supplier' WHERE id = ?", rts.id, line!.id);
+  });
+  const t = rts as unknown as { id: string; number: string; created: boolean };
+  await audit(user, "erp.rts.add_line", "erp_supplier_returns", t.id, { number: t.number, receipt: r!.number, product: line!.product_name, lot: line!.lot, qty: line!.qty });
+  redirect(`/supplier-returns/${t.id}`);
+}
+
+/**
+ * Some packs of a draft line are damaged: they are split off onto their own line, go to a red bin when the receipt
+ * is posted (status Damaged, no QA release possible) and onto a return to the supplier. With a PO the damaged
+ * quantity stays open on the PO for the supplier's replacement.
+ */
+export async function markDamaged(fd: FormData) {
+  const user = await requirePerm("erp.receive");
+  const id = text(fd.get("receipt_id"));
+  const r = draftOr(id);
+  const back = text(fd.get("back")) === "wizard" ? `${page(id)}?step=review` : page(id);
+  const line = getReceiptLines(id).find((l) => l.id === text(fd.get("line_id")));
+  if (!line || line.damaged) fail(back, "Line not found.");
+  const serials: string[] = line!.serials ? JSON.parse(line!.serials) : [];
+  const picked = fd.getAll("serial").map(String).filter((x) => serials.includes(x));
+  const qty = serials.length ? picked.length : num(fd.get("qty"));
+  if (!(qty > 0) || qty > line!.qty) fail(back, serials.length ? "Tick the serial numbers of the damaged packs." : `Damaged quantity must be between 1 and ${line!.qty}.`);
+  const note = text(fd.get("note"), 300).trim();
+  if (!note) fail(back, "Say what is damaged (e.g. crushed carton, broken seal, leaking).");
+  const loc = text(fd.get("location_id"));
+  const problem = putawayProblem(line!.product_id, getLocation(loc), "Damaged", id);
+  if (problem) fail(back, problem);
+  const replacement = line!.po_item_id && fd.get("replacement") !== "no" ? 1 : null;
+  tx(() => {
+    if (qty === line!.qty) {
+      run("UPDATE erp_receipt_lines SET damaged = 1, damage_note = ?, location_id = ?, decision = 'Damaged', reject_action = 'Return to supplier', replacement = ? WHERE id = ?",
+        note, loc, replacement, line!.id);
+    } else {
+      const row = get<Record<string, unknown>>("SELECT * FROM erp_receipt_lines WHERE id = ?", line!.id)!;
+      const keep = serials.filter((x) => !picked.includes(x));
+      run("UPDATE erp_receipt_lines SET qty = ?, serials = ? WHERE id = ?", line!.qty - qty, serials.length ? JSON.stringify(keep) : (row.serials as string | null), line!.id);
+      const copy: Record<string, unknown> = { ...row, id: newId(), qty, serials: serials.length ? JSON.stringify(picked) : row.serials,
+        damaged: 1, damage_note: note, location_id: loc, decision: "Damaged", reject_action: "Return to supplier", replacement };
+      const keys = Object.keys(copy);
+      run(`INSERT INTO erp_receipt_lines(${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`, ...keys.map((k) => copy[k] as string | number | null));
+    }
+    sign(user, "erp_receipts", id, "damaged_split", { line: line!.id, qty, serials: picked, note, location: loc });
+  });
+  await audit(user, "erp.receipt.line.damaged", "erp_receipts", id, { product: line!.product_name, lot: line!.lot, qty, note, replacement: !!replacement, po: r.po_number });
+  revalidatePath(page(id));
+  done(back, `${qty} pack(s) of ${line!.product_name} set aside as damaged (red bin). They go back to the supplier after posting${replacement ? "; the PO stays open for the replacement" : ""}.`);
 }

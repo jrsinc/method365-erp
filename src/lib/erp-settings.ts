@@ -20,7 +20,7 @@ export function setErpSetting(key: keyof ErpSettings, value: number) {
 }
 
 /** Next document number, e.g. GRN-2026-00001. Call inside tx(). */
-export function nextNumber(entity: "receipt" | "adjustment" | "shipment" | "return" | "disposition"): string {
+export function nextNumber(entity: "receipt" | "adjustment" | "shipment" | "return" | "disposition" | "supplier_return" | "credit_note"): string {
   const r = get<{ prefix: string; next_number: number; padding: number }>("SELECT prefix, next_number, padding FROM erp_numbering WHERE entity = ?", entity);
   if (!r) throw new Error(`No numbering for ${entity}`);
   run("UPDATE erp_numbering SET next_number = next_number + 1 WHERE entity = ?", entity);

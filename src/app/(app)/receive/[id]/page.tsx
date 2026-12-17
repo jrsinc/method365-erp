@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePerm, can } from "@/lib/auth/dal";
-import { all } from "@/lib/db";
+import { all, get } from "@/lib/db";
 import { listFiles } from "@/lib/files";
 import { BoxPhotos } from "@/components/box-photos";
-import { getPo, getPoLines, openPos, productsForCode, userName } from "@/lib/crm";
+import { getPo, getPoLines, openPos, productsForCode } from "@/lib/crm";
 import { parseGs1 } from "@/lib/gs1";
 import { lineOption, productOption, type SourceLine } from "@/lib/inventory/receipt-options";
 import { activePeople } from "@/lib/notify";
@@ -12,11 +12,12 @@ import { getReceipt, getReceiptLines, getSignatures } from "@/lib/inventory/rece
 import { suggestLocations } from "@/lib/inventory/stock";
 import { CARRIERS, REJECT_ACTIONS, STOCK_TYPES, VEHICLE_OK, YES_NO_NA } from "@/lib/inventory/constants";
 import { MEANINGS } from "@/lib/esign";
-import { addReceiptLines, returnRejectedToSupplier, linkReceiptPo, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
+import { addReceiptLines, keptToSupplierReturn, linkReceiptPo, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
 import { Card, ESign, Empty, Field, Flash, PageHeader, Select, StatusBadge, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input, type SP } from "@/components/ui";
 import { Attachments } from "@/components/attachments";
 import { AddLine, type LineOption } from "./add-line";
 import { ReceiveWizard } from "./wizard";
+import { DamagedForm } from "./damaged";
 import { currentStep, receiveSteps } from "@/lib/inventory/receive-steps";
 
 export const metadata = { title: "Receipt" };
@@ -43,7 +44,8 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const r = getReceipt(id);
   if (!r) notFound();
   const lines = getReceiptLines(id);
-  const rejected = lines.filter((l) => l.decision === "Rejected");
+  const rejected = lines.filter((l) => l.decision === "Rejected" || l.decision === "Damaged");
+  const toDecide = lines.filter((l) => !l.decision);
   const sigs = getSignatures("erp_receipts", id);
   const draft = r.status === "Draft";
   const canReceive = can(user, "erp.receive");
@@ -255,7 +257,8 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
                 {lines.map((l) => (
                   <tr key={l.id} className="border-t border-line align-top">
                     <td className="p-3"><b>{l.product_name}</b><div className="text-ink-3">{l.material_id ? `${l.material_id_type}# ${l.material_id}` : ""}</div>
-                      {l.serials && <div className="mt-1 font-mono text-xs text-ink-3">SN: {(JSON.parse(l.serials) as string[]).join(", ")}</div>}</td>
+                      {l.serials && <div className="mt-1 font-mono text-xs text-ink-3">SN: {(JSON.parse(l.serials) as string[]).join(", ")}</div>}
+                      {draft && canReceive ? <DamagedForm l={l} receiptId={id} warehouseId={r.warehouse_id} hasPo={!!r.po_id} /> : l.damaged ? <div className="mt-1 text-sm text-danger">Damaged: {l.damage_note}</div> : null}</td>
                     <td className="p-3 font-mono">{l.lot ?? "—"}</td>
                     <td className="p-3">{fmtDate(l.expiry)}</td>
                     <td className="p-3 font-semibold">{fmtQty(l.qty)} {l.uom ?? ""}</td>
@@ -301,7 +304,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
               {(r.damage === 1 || r.logger_excursion === 1 || r.address_ok === 0 || r.po_on_dn === 0 || r.dn_matches === 0) && (
                 <p className="rounded-xl bg-danger-soft p-3 text-danger">Check before deciding: {[r.damage === 1 && "box damaged", r.logger_excursion === 1 && `logger excursion (${r.logger_result ?? ""})`, r.address_ok === 0 && "address not on label", r.po_on_dn === 0 && "no PO # on delivery note", r.dn_matches === 0 && "delivery note doesn't match the PO"].filter(Boolean).join(" · ")}{r.discrepancy_note ? `. Receiving: ${r.discrepancy_note}` : ""}. The QA note is required to release.</p>
               )}
-              {lines.map((l) => {
+              {toDecide.map((l) => {
                 const rel = suggestLocations(l.product_id, "Released", r.warehouse_id, id);
                 const rej = suggestLocations(l.product_id, "Rejected", r.warehouse_id, id);
                 return (
@@ -337,27 +340,23 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
       )}
 
       {rejected.length > 0 && (
-        <Card title="Rejected goods">
+        <Card title="Rejected and damaged goods">
           <ul className="space-y-3">
-            {rejected.map((l) => (
-              <li key={l.id} className="rounded-xl border border-danger/40 p-3">
-                <p className="font-semibold">{l.product_name} · lot {l.lot ?? "—"} · {fmtQty(l.qty)}</p>
-                <p className="text-sm">{l.returned_at ? <>Returned to the supplier {fmtDate(l.returned_at)} by {userName(l.returned_by) ?? "—"} · {l.return_ref}</> : <>QA: <b>{l.reject_action ?? "—"}</b></>}
-                  {l.replacement ? <> · <b>replacement expected</b> on PO {po?.number}</> : null}</p>
-                {!l.returned_at && canStore && (
-                  <details className="mt-2">
-                    <summary className="cursor-pointer font-medium text-accent">Send back to the supplier</summary>
-                    <form action={returnRejectedToSupplier} className="mt-2 grid gap-2 sm:grid-cols-2">
-                      <input type="hidden" name="id" value={id} /><input type="hidden" name="line_id" value={l.id} />
-                      <Field label="Courier"><input name="carrier" required className={input} /></Field>
-                      <Field label="Waybill / RMA number"><input name="return_ref" required className={input} /></Field>
-                      <div className="sm:col-span-2"><ESign meaning={MEANINGS.returned_supplier} name={user.name} /></div>
-                      <div><button className={btnDanger}>Sign: goods left for the supplier</button></div>
-                    </form>
-                  </details>
-                )}
-              </li>
-            ))}
+            {rejected.map((l) => {
+              const rts = l.supplier_return_id ? get<{ number: string; status: string }>("SELECT number, status FROM erp_supplier_returns WHERE id = ?", l.supplier_return_id) : null;
+              return (
+                <li key={l.id} className="rounded-xl border border-danger/40 p-3">
+                  <p className="font-semibold">{l.product_name} · lot {l.lot ?? "—"} · {fmtQty(l.qty)} · <StatusBadge status={l.decision!} /></p>
+                  <p className="text-sm">{l.damaged ? <>Damaged at receipt: {l.damage_note}</> : <>QA: <b>{l.reject_action ?? "—"}</b></>}
+                    {l.replacement ? <> · <b>replacement expected</b> on PO {po?.number}</> : null}</p>
+                  {rts ? <Link href={`/supplier-returns/${l.supplier_return_id}`} className="mt-1 inline-block font-semibold text-accent underline">Return to supplier {rts.number} · {rts.status}</Link>
+                    : canStore && (
+                    <form action={keptToSupplierReturn} className="mt-2"><input type="hidden" name="id" value={id} /><input type="hidden" name="line_id" value={l.id} />
+                      <button className={btnSecondary}>Supplier wants it back: start a return</button></form>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </Card>
       )}

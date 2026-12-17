@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { DamagedForm } from "./damaged";
 import { BoxPhotos, type Photo } from "@/components/box-photos";
 import { Attachments } from "@/components/attachments";
 import { ESign, Select, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input } from "@/components/ui";
@@ -115,6 +116,7 @@ export function ReceiveWizard({ r, user, steps, index, lines, options, epcis, ep
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold">{l.product_name}</p>
                   <p className="text-sm text-ink-2"><b>{fmtQty(l.qty)}</b> {l.uom ?? ""} · lot {l.lot ?? "—"} · exp {fmtDate(l.expiry)} · bin {l.location_code}</p>
+                  <DamagedForm l={l} receiptId={r.id} warehouseId={r.warehouse_id} hasPo={!!r.po_id} back="wizard" />
                 </div>
                 <form action={removeReceiptLine}><input type="hidden" name="receipt_id" value={r.id} /><input type="hidden" name="line_id" value={l.id} />
                   <button className="min-h-10 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger-soft">Remove</button></form>
