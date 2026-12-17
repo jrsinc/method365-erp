@@ -14,6 +14,7 @@ export const MEANINGS = {
   received: "Received and checked by",
   qa_approved: "Approved by (QA)",
   qa_rejected: "Rejected by (QA)",
+  returned_supplier: "Rejected goods returned to the supplier by",
   adjust_requested: "Adjustment performed by",
   adjust_approved: "Adjustment approved by",
   adjust_rejected: "Adjustment rejected by",

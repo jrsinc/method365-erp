@@ -416,6 +416,13 @@ function migrateErp(db: DatabaseSync) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`);
   }
+  if (current < 13) {
+    // QA reject at receipt: what happens to the goods (back to the supplier, or kept in the reject area until the
+    // supplier decides), whether a replacement is coming (the PO line stays open for it), and the return shipment.
+    for (const col of ["reject_action TEXT", "replacement INTEGER", "returned_by TEXT", "returned_at TEXT", "return_ref TEXT"]) {
+      if (!(db.prepare("SELECT 1 FROM pragma_table_info('erp_receipt_lines') WHERE name = ?").get(col.split(" ")[0]))) db.exec(`ALTER TABLE erp_receipt_lines ADD COLUMN ${col}`);
+    }
+  }
   db.prepare("INSERT INTO erp_meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(String(ERP_SCHEMA_VERSION));
 }

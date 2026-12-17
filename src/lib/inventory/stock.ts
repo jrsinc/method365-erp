@@ -203,6 +203,18 @@ export function issueStock(userId: string, stockId: string, qty: number, ref: Re
   movement(userId, "ship", s, { loc: s.location_id, status: s.status }, { loc: null, status: null }, qty, ref);
 }
 
+/** Rejected goods leave the warehouse (sent back to the supplier). Only rejected / damaged / returned stock. */
+export function returnToSupplierStock(userId: string, stockId: string, qty: number, ref: Ref) {
+  const s = getStock(stockId);
+  if (!s) throw new StockError("That stock no longer exists.");
+  if (!["Rejected", "Damaged", "Returned"].includes(s.status)) throw new StockError(`Stock is ${s.status}: only rejected goods go back to the supplier.`);
+  if (!(qty > 0) || qty > s.qty) throw new StockError(`Only ${s.qty} left in the bin.`);
+  dispositionGuard(s.id);
+  if (s.qty === qty) run("DELETE FROM erp_stock WHERE id = ?", s.id);
+  else run("UPDATE erp_stock SET qty = qty - ? WHERE id = ?", qty, s.id);
+  movement(userId, "return_supplier", s, { loc: s.location_id, status: s.status }, { loc: null, status: null }, qty, ref);
+}
+
 /** Find or create the lot record for a product. */
 export function lotId(productId: string, lot: string, expiry: string | null, mfgDate: string | null): string {
   const existing = get<{ id: string; expiry: string | null }>("SELECT id, expiry FROM erp_lots WHERE product_id = ? AND lot = ?", productId, lot);

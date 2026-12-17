@@ -6,8 +6,8 @@ import { all, get, newId, run, tx } from "../db";
 import { audit } from "../audit";
 import { done, fail, num, opt, text } from "../flash";
 import { getPo, getPoLines, getSupplier } from "../crm";
-import { PO_OPEN, STOCK_TYPES, SUPPLIER_OK, VEHICLE_OK, YES_NO_NA } from "../inventory/constants";
-import { StockError, getLocation, lotId, moveStock, putawayProblem, receiveStock } from "../inventory/stock";
+import { PO_OPEN, REJECT_ACTIONS, STOCK_TYPES, SUPPLIER_OK, VEHICLE_OK, YES_NO_NA } from "../inventory/constants";
+import { StockError, getLocation, lotId, moveStock, putawayProblem, receiveStock, returnToSupplierStock } from "../inventory/stock";
 import { getReceipt, getReceiptLines } from "../inventory/receipts";
 import { getErpSettings, nextNumber } from "../erp-settings";
 import { sign, verifySigner } from "../esign";
@@ -662,11 +662,16 @@ export async function qaDecideReceipt(fd: FormData) {
     line: l,
     decision: text(fd.get(`decision_${l.id}`)),
     to: text(fd.get(`to_${l.id}`)),
+    action: text(fd.get(`reject_action_${l.id}`)),
+    replacement: fd.get(`replacement_${l.id}`) === "on",
   }));
   if (decisions.some((d) => d.decision !== "release" && d.decision !== "reject")) fail(back, "Choose Release or Reject for every line.");
   for (const d of decisions) {
     const problem = putawayProblem(d.line.product_id, getLocation(d.to), d.decision === "release" ? "Released" : "Rejected", id);
     if (problem) fail(back, `${d.line.product_name}, lot ${d.line.lot ?? "—"}: ${problem}`);
+  }
+  for (const d of decisions) {
+    if (d.decision === "reject" && !(REJECT_ACTIONS as readonly string[]).includes(d.action)) fail(back, `${d.line.product_name}: choose what happens to the rejected goods (return to the supplier or keep in the reject area).`);
   }
   const note = opt(fd.get("qa_note"), 1000);
   const anyReject = decisions.some((d) => d.decision === "reject");
@@ -689,16 +694,59 @@ export async function qaDecideReceipt(fd: FormData) {
           moveStock(user.id, s.id, s.qty, d.to, d.decision === "release" ? "Released" : "Rejected", d.decision === "release" ? "qa_release" : "qa_reject",
             { ref_type: "receipt", ref_id: id, ref_number: r.number, reason: d.decision === "reject" ? note : null });
         }
-        run("UPDATE erp_receipt_lines SET decision = ? WHERE id = ?", d.decision === "release" ? "Released" : "Rejected", d.line.id);
+        const rej = d.decision === "reject";
+        run("UPDATE erp_receipt_lines SET decision = ?, reject_action = ?, replacement = ? WHERE id = ?",
+          rej ? "Rejected" : "Released", rej ? d.action : null, rej && d.replacement && d.line.po_item_id ? 1 : null, d.line.id);
       }
       run("UPDATE erp_receipts SET status = ?, qa_by = ?, qa_at = datetime('now'), qa_note = ? WHERE id = ?", status, user.id, note, id);
+      // A replacement is coming: the rejected quantity is open again on the PO (agreed CRM write: PO status).
+      if (r.po_id && decisions.some((d) => d.decision === "reject" && d.replacement && d.line.po_item_id)) {
+        const po = getPo(r.po_id);
+        const full = getPoLines(r.po_id).every((pl) => pl.received >= pl.quantity);
+        if (po && po.status === "Received" && !full) run("UPDATE purchase_orders SET status = 'Partially received', updated_at = datetime('now') WHERE id = ?", r.po_id);
+      }
       sign(user, "erp_receipts", id, allRelease ? "qa_approved" : "qa_rejected", { number: r.number, decisions: decisions.map((d) => [d.line.id, d.decision, d.to]) }, note);
     });
   } catch (e) {
     if (e instanceof StockError) fail(back, e.message);
     throw e;
   }
-  await audit(user, "erp.receipt.qa", "erp_receipts", id, { number: r.number, status, note, lines: decisions.map((d) => ({ product: d.line.product_name, lot: d.line.lot, decision: d.decision })) });
+  await audit(user, "erp.receipt.qa", "erp_receipts", id, { number: r.number, status, note, lines: decisions.map((d) => ({ product: d.line.product_name, lot: d.line.lot, decision: d.decision, ...(d.decision === "reject" ? { action: d.action, replacement: d.replacement } : {}) })) });
+  const reps = decisions.filter((d) => d.decision === "reject" && d.replacement && d.line.po_item_id);
+  if (reps.length) notifyPeople([r.notify_to, ...receivingWatchers()], `${r.number}: QA rejected ${reps.map((d) => d.line.product_name).join(", ")}. A replacement is expected from ${r.supplier_name ?? "the supplier"}; PO ${r.po_number} stays open for it.`, back, user.id);
   revalidatePath("/quality");
   done(back, `${r.number}: ${status}.`);
+}
+
+/** Rejected goods of a receipt sent back to the supplier (carrier, waybill / RMA). Signed with the password. */
+export async function returnRejectedToSupplier(fd: FormData) {
+  const user = await requirePerm("erp.store");
+  const id = text(fd.get("id"));
+  const back = page(id);
+  const lineId = text(fd.get("line_id"));
+  const r = getReceipt(id);
+  const line = getReceiptLines(id).find((l) => l.id === lineId);
+  if (!r || !line || line.decision !== "Rejected") fail(back, "That line wasn't rejected by QA.");
+  if (line!.returned_at) fail(back, "Already sent back to the supplier.");
+  const carrier = text(fd.get("carrier"), 80).trim();
+  const ref = text(fd.get("return_ref"), 120).trim();
+  if (!carrier || !ref) fail(back, "Give the courier and the waybill / RMA number of the return.");
+  if (!(await verifySigner(user, fd.get("password"), "erp_receipts", id))) fail(back, "Wrong password: nothing was sent.");
+  const rows = all<{ id: string; qty: number }>("SELECT id, qty FROM erp_stock WHERE receipt_line_id = ? AND status IN ('Rejected','Damaged','Returned')", lineId);
+  if (!rows.length) fail(back, "No rejected stock of this line is left in the warehouse (moved or already gone).");
+  const qty = rows.reduce((a, x) => a + x.qty, 0);
+  const refText = `${carrier} ${ref}`;
+  try {
+    tx(() => {
+      for (const x of rows) returnToSupplierStock(user.id, x.id, x.qty, { ref_type: "receipt", ref_id: id, ref_number: r!.number, reason: `Returned to supplier: ${refText}` });
+      run("UPDATE erp_receipt_lines SET reject_action = 'Return to supplier', returned_by = ?, returned_at = datetime('now'), return_ref = ? WHERE id = ?", user.id, refText, lineId);
+      sign(user, "erp_receipts", id, "returned_supplier", { line: lineId, qty, ref: refText });
+    });
+  } catch (e) {
+    if (e instanceof StockError) fail(back, e.message);
+    throw e;
+  }
+  await audit(user, "erp.receipt.return_supplier", "erp_receipts", id, { number: r!.number, product: line!.product_name, lot: line!.lot, qty, ref: refText, replacement: !!line!.replacement });
+  revalidatePath(back);
+  done(back, `${qty} unit(s) of ${line!.product_name} sent back to the supplier (${refText}).`);
 }

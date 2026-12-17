@@ -65,7 +65,7 @@ export function getPoLines(poId: string): PoLine[] {
     `SELECT l.id, l.product_id, l.description, l.material_id_type, l.material_id, l.manufacturer, l.uom, l.pack_size, l.lot_number, l.expiry,
             l.quantity, l.unit_price, l.position, p.name AS product_name,
             COALESCE((SELECT SUM(rl.qty) FROM erp_receipt_lines rl JOIN erp_receipts r ON r.id = rl.receipt_id
-                       WHERE rl.po_item_id = l.id AND r.status <> 'Draft'), 0) AS received
+                       WHERE rl.po_item_id = l.id AND r.status <> 'Draft' AND COALESCE(rl.replacement, 0) = 0), 0) AS received
        FROM purchase_order_items l LEFT JOIN products p ON p.id = l.product_id
       WHERE l.purchase_order_id = ? ORDER BY l.position, l.rowid`,
     poId,
@@ -117,7 +117,7 @@ export function openPoLinesFor(productIds: string[]) {
                product_id: string; product_name: string | null; quantity: number; received: number; lot_number: string | null }>(
     `SELECT po.id AS po_id, po.number, po.status, po.expected_date, po.supplier_ref, s.name AS supplier_name, s.status AS supplier_status,
             i.product_id, p.name AS product_name, i.quantity, i.lot_number,
-            COALESCE((SELECT SUM(rl.qty) FROM erp_receipt_lines rl JOIN erp_receipts r ON r.id = rl.receipt_id WHERE rl.po_item_id = i.id AND r.status <> 'Draft'), 0) AS received
+            COALESCE((SELECT SUM(rl.qty) FROM erp_receipt_lines rl JOIN erp_receipts r ON r.id = rl.receipt_id WHERE rl.po_item_id = i.id AND r.status <> 'Draft' AND COALESCE(rl.replacement, 0) = 0), 0) AS received
        FROM purchase_order_items i JOIN purchase_orders po ON po.id = i.purchase_order_id
        LEFT JOIN suppliers s ON s.id = po.supplier_id LEFT JOIN products p ON p.id = i.product_id
       WHERE po.deactivated_at IS NULL AND po.status IN (${PO_OPEN.map(() => "?").join(",")})

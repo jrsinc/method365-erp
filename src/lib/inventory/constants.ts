@@ -49,6 +49,9 @@ export const binPrefix = (zone: string, kind: string) => {
 };
 
 /** Temperature zones of storage locations. Items must be stored in their own zone (rule R8). */
+/** What QA wants done with goods rejected at receipt. */
+export const REJECT_ACTIONS = ["Return to supplier", "Keep in reject area until the supplier decides"] as const;
+
 export const ZONES = [
   "Room temperature (15–25 °C)",
   "Controlled room temperature (20–25 °C)",

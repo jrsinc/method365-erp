@@ -85,6 +85,6 @@ export function movements(f: { productId?: string; lotId?: string | null; from?:
 }
 
 export const MOVE_LABEL: Record<string, string> = {
-  receive: "Received", move: "Moved", adjust: "Adjusted", qa_release: "QA released", qa_reject: "QA rejected", qa_hold: "Put on hold", ship: "Shipped",
+  receive: "Received", move: "Moved", adjust: "Adjusted", qa_release: "QA released", qa_reject: "QA rejected", return_supplier: "Returned to supplier", qa_hold: "Put on hold", ship: "Shipped",
   return: "Returned by site", disposition: "Disposition: pending destruction", destroy: "Destroyed", return_to_customer: "Returned to customer",
 };

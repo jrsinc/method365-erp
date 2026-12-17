@@ -4,15 +4,15 @@ import { requirePerm, can } from "@/lib/auth/dal";
 import { all } from "@/lib/db";
 import { listFiles } from "@/lib/files";
 import { BoxPhotos } from "@/components/box-photos";
-import { getPo, getPoLines, openPos, productsForCode } from "@/lib/crm";
+import { getPo, getPoLines, openPos, productsForCode, userName } from "@/lib/crm";
 import { parseGs1 } from "@/lib/gs1";
 import { lineOption, productOption, type SourceLine } from "@/lib/inventory/receipt-options";
 import { activePeople } from "@/lib/notify";
 import { getReceipt, getReceiptLines, getSignatures } from "@/lib/inventory/receipts";
 import { suggestLocations } from "@/lib/inventory/stock";
-import { CARRIERS, STOCK_TYPES, VEHICLE_OK, YES_NO_NA } from "@/lib/inventory/constants";
+import { CARRIERS, REJECT_ACTIONS, STOCK_TYPES, VEHICLE_OK, YES_NO_NA } from "@/lib/inventory/constants";
 import { MEANINGS } from "@/lib/esign";
-import { addReceiptLines, linkReceiptPo, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
+import { addReceiptLines, returnRejectedToSupplier, linkReceiptPo, deleteDraftReceipt, importEpcis, postReceipt, qaDecideReceipt, removeReceiptLine, saveReceiptHeader } from "@/lib/actions/receiving";
 import { Card, ESign, Empty, Field, Flash, PageHeader, Select, StatusBadge, btnDanger, btnPrimary, btnSecondary, fmtDate, fmtQty, input, type SP } from "@/components/ui";
 import { Attachments } from "@/components/attachments";
 import { AddLine, type LineOption } from "./add-line";
@@ -43,10 +43,12 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const r = getReceipt(id);
   if (!r) notFound();
   const lines = getReceiptLines(id);
+  const rejected = lines.filter((l) => l.decision === "Rejected");
   const sigs = getSignatures("erp_receipts", id);
   const draft = r.status === "Draft";
   const canReceive = can(user, "erp.receive");
   const canQa = can(user, "erp.qa") && r.status === "Awaiting QA";
+  const canStore = can(user, "erp.store");
   const po = getPo(r.po_id);
   const people = activePeople();
   const linkable = r.po_id ? [] : openPos().filter((p) => !r.supplier_id || p.supplier_id === r.supplier_id);
@@ -312,8 +314,17 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
                     <span className="text-sm text-ink-3">move to</span>
                     <select name={`to_${l.id}`} required className={input}>
                       <optgroup label="If released (blue bins)">{rel.map((b) => <option key={b.id} value={b.id}>{b.warehouse_code} / {b.code} · {b.zone}</option>)}</optgroup>
-                      <optgroup label="If rejected (yellow quarantine bins)">{rej.map((b) => <option key={b.id} value={b.id}>{b.warehouse_code} / {b.code} · {b.zone}</option>)}</optgroup>
+                      <optgroup label="If rejected (red reject bins)">{rej.map((b) => <option key={b.id} value={b.id}>{b.warehouse_code} / {b.code} · {b.zone}</option>)}</optgroup>
                     </select>
+                    <details className="sm:col-span-3">
+                      <summary className="cursor-pointer text-sm font-semibold text-danger">If rejected: what happens to the goods?</summary>
+                      <div className="mt-2 grid gap-2">
+                        {REJECT_ACTIONS.map((a, i) => (
+                          <label key={a} className="flex min-h-10 items-center gap-2"><input type="radio" name={`reject_action_${l.id}`} value={a} defaultChecked={i === 0} className="size-5" /> {a}</label>
+                        ))}
+                        {l.po_item_id && <label className="flex min-h-10 items-center gap-2"><input type="checkbox" name={`replacement_${l.id}`} defaultChecked className="size-5" /> The supplier sends a replacement (PO {po?.number} stays open for it)</label>}
+                      </div>
+                    </details>
                   </fieldset>
                 );
               })}
@@ -322,6 +333,32 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
               <button className={btnPrimary}>Sign QA decision</button>
             </form>
           )}
+        </Card>
+      )}
+
+      {rejected.length > 0 && (
+        <Card title="Rejected goods">
+          <ul className="space-y-3">
+            {rejected.map((l) => (
+              <li key={l.id} className="rounded-xl border border-danger/40 p-3">
+                <p className="font-semibold">{l.product_name} · lot {l.lot ?? "—"} · {fmtQty(l.qty)}</p>
+                <p className="text-sm">{l.returned_at ? <>Returned to the supplier {fmtDate(l.returned_at)} by {userName(l.returned_by) ?? "—"} · {l.return_ref}</> : <>QA: <b>{l.reject_action ?? "—"}</b></>}
+                  {l.replacement ? <> · <b>replacement expected</b> on PO {po?.number}</> : null}</p>
+                {!l.returned_at && canStore && (
+                  <details className="mt-2">
+                    <summary className="cursor-pointer font-medium text-accent">Send back to the supplier</summary>
+                    <form action={returnRejectedToSupplier} className="mt-2 grid gap-2 sm:grid-cols-2">
+                      <input type="hidden" name="id" value={id} /><input type="hidden" name="line_id" value={l.id} />
+                      <Field label="Courier"><input name="carrier" required className={input} /></Field>
+                      <Field label="Waybill / RMA number"><input name="return_ref" required className={input} /></Field>
+                      <div className="sm:col-span-2"><ESign meaning={MEANINGS.returned_supplier} name={user.name} /></div>
+                      <div><button className={btnDanger}>Sign: goods left for the supplier</button></div>
+                    </form>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ul>
         </Card>
       )}
 

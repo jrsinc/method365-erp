@@ -19,7 +19,7 @@ export type Receipt = {
 
 export type ReceiptLine = {
   id: string; receipt_id: string; po_item_id: string | null; product_id: string; lot_id: string | null; qty: number; unit_cost: number | null;
-  currency: string | null; location_id: string | null; serials: string | null; decision: string | null;
+  currency: string | null; location_id: string | null; serials: string | null; decision: string | null; reject_action: string | null; replacement: number | null; returned_by: string | null; returned_at: string | null; return_ref: string | null;
   product_name: string; material_id_type: string | null; material_id: string | null; manufacturer: string | null; uom: string | null;
   weight_g: number | null; length_cm: number | null; width_cm: number | null; height_cm: number | null; temp_requirement: string | null;
   lot: string | null; expiry: string | null; mfg_date: string | null; location_code: string | null; zone: string | null; country_of_origin: string | null;

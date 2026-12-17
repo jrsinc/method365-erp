@@ -13,7 +13,7 @@ export const RELATED = ["Related", "Non-Related"] as const;
 export const YES_NO = ["Yes", "No"] as const;
 export const CONSIGNEE_TYPES = ["Direct Consumer", "Government Entity", "Reseller", "Other/Unknown"] as const;
 /** Rows for goods on the form (boxes 20-29). */
-export const SLI_ROWS = 4;
+export const SLI_ROWS = 5;
 
 export type SliLine = {
   df: string; hts: string; description: string; qty: string; uom: string; ddtc: string; weight_kg: string;
@@ -39,8 +39,15 @@ export const SLI_SETTINGS = [
 ] as const;
 export type SliSettingKey = (typeof SLI_SETTINGS)[number][0];
 
+/** JRS details as on the SLIs already sent to Marken (e.g. order 914, Alkem Inlyta); ERP Settings can change them. */
+const SLI_DEFAULTS: Record<SliSettingKey, string> = {
+  usppi_name: "JUPITER RESEARCH SERVICES", usppi_address: "3 KELLOGG CT, STE# 10, EDISON, NJ 08817", ein: "320719122",
+  email: "projects@jrsllc.com", phone: "8482481611", officer: "Pratik Shah", title: "Director",
+  state_origin: "NJ", forwarder: "Marken", instructions: "",
+};
+
 export function getSliSettings(): Record<SliSettingKey, string> {
-  const out = Object.fromEntries(SLI_SETTINGS.map(([k]) => [k, ""])) as Record<SliSettingKey, string>;
+  const out = { ...SLI_DEFAULTS };
   for (const r of all<{ key: string; value: string }>("SELECT key, value FROM erp_settings WHERE key LIKE 'sli.%'")) {
     const k = r.key.slice(4) as SliSettingKey;
     if (k in out) out[k] = r.value;
@@ -88,8 +95,8 @@ export function autoSli(shipmentId: string): SliData | null {
     return {
       df: r.country ? (US.test(r.country.trim()) ? "D" : "F") : "",
       hts: r.hts ?? "", description: r.name, qty: String(r.qty), uom: r.uom ?? "", ddtc: "",
-      weight_kg: w != null ? kg(w) : "", eccn: "EAR99", sme: "N", license: "NLR",
-      value_usd: r.unit_price != null ? money((r.unit_price * r.qty) / rate) : "", license_value: "",
+      weight_kg: w != null ? kg(w) : "", eccn: "EAR99", sme: "", license: "NLR",
+      value_usd: r.unit_price != null ? money((r.unit_price * r.qty) / rate) : "", license_value: "NA",
     };
   });
   // More kinds than rows on the form: one row per Schedule B / HTS number and D/F, as AES reports them.
@@ -109,17 +116,17 @@ export function autoSli(shipmentId: string): SliData | null {
   }
   const shipTo = (so?.ship_to ?? "").trim();
   return {
-    usppi_name: set.usppi_name, usppi_address: set.usppi_address, freight_name: "", freight_address: "",
+    usppi_name: set.usppi_name, usppi_address: set.usppi_address, freight_name: set.usppi_name, freight_address: "",
     forwarder: set.forwarder || sh.carrier || "",
-    ein: set.ein, related: "Non-Related", usppi_ref: sh.number, routed: "No",
+    ein: set.ein, related: "Non-Related", usppi_ref: sh.waybill || sh.number, routed: "No",
     consignee: so?.account_name && !shipTo.toLowerCase().startsWith(so.account_name.toLowerCase()) ? [so.account_name, shipTo].filter(Boolean).join("\n") : shipTo || (so?.account_name ?? ""), consignee_type: "Other/Unknown", intermediate: "",
     state_origin: set.state_origin, country_dest: so?.country ?? "",
-    hazmat: rows.some((r) => r.hazmat) ? "Yes" : "No", in_bond: "70", entry_no: "", ftz: "", tib: "No",
+    hazmat: rows.some((r) => r.hazmat) ? "Yes" : "No", in_bond: "", entry_no: "", ftz: "", tib: "",
     instructions: [set.instructions, so?.number && `Sales order ${so.number}`, so?.customer_po && `Customer PO ${so.customer_po}`, sh.waybill && `AWB ${sh.waybill}`].filter(Boolean).join("\n"),
     lines,
-    ddtc_reg: "", eligible: "", box32: false, box33: true,
-    email: set.email, phone: set.phone, officer: set.officer, signature: "", title: set.title,
-    date: new Date().toISOString().slice(0, 10), esign: false,
+    ddtc_reg: "", eligible: "No", box32: false, box33: true,
+    email: set.email, phone: set.phone, officer: set.officer, signature: set.officer.toUpperCase(), title: set.title,
+    date: new Date().toISOString().slice(0, 10), esign: !!set.officer,
   };
 }
 
@@ -193,7 +200,7 @@ export function sliXlsx(d: SliData): Buffer {
   put("J15", d.in_bond); put("J16", d.entry_no); put("J17", d.ftz);
   if (d.instructions.trim()) put("A18", `INSTRUCTIONS TO FORWARDER: ${d.instructions.replace(/\s*\n\s*/g, " · ")}`);
   d.lines.slice(0, SLI_ROWS).forEach((l, i) => {
-    const r = 21 + i;
+    const r = 20 + i;
     put(`A${r}`, l.df);
     put(`B${r}`, [l.hts, l.description].filter(Boolean).join(" · "));
     put(`D${r}`, [l.qty, l.uom].filter(Boolean).join(" "));
@@ -202,7 +209,7 @@ export function sliXlsx(d: SliData): Buffer {
   });
   put("E25", d.ddtc_reg);
   put("D29", d.email); put("K29", d.phone);
-  put("G30", d.officer); put("C31", d.signature); put("H31", d.title); put("M31", d.date);
+  put("G30", d.officer); put("C31", d.signature); put("H31", d.title); put("M31", /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? `${d.date.slice(5, 7)}/${d.date.slice(8, 10)}/${d.date.slice(0, 4)}` : d.date);
   file("xl/worksheets/sheet1.xml").data = Buffer.from(sheet, "utf8");
 
   // Tick boxes: checked in the control's properties and in its drawing.
