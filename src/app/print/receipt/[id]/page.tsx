@@ -83,9 +83,9 @@ export default async function PrintReceipt({ params }: { params: Promise<{ id: s
               <tr><td className="lbl">Country of origin</td><td>{l.country_of_origin}</td><td className="lbl">Lot # / batch #</td><td><b>{l.lot}</b></td></tr>
               <tr><td className="lbl">Storage location</td><td>{l.location_code}</td><td className="lbl">Exp. date</td><td><b>{dmy(l.expiry)}</b></td></tr>
               <tr><td className="lbl">Weight (gms)</td><td>{l.weight_g ?? ""}</td><td className="lbl">Quantity</td><td><b>{l.qty} {l.uom ?? ""}</b></td></tr>
-              <tr><td className="lbl">Mfg. date (if on pack / CoA)</td><td>{dmy(l.mfg_date)}</td><td className="lbl">Material status (QA)</td>
+              <tr><td className="lbl">Mfg. date (if on pack / CoA)</td><td>{l.mfg_date ? dmy(l.mfg_date) : "N/A"}</td><td className="lbl">Material status (QA)</td>
                 <td><Box on={l.decision === "Released"} />APPROVED<Box on={l.decision === "Rejected"} />REJECTED{!l.decision ? <span style={{ fontSize: "8pt" }}> (in quarantine, QA pending)</span> : null}</td></tr>
-              <tr><td className="lbl">Dimensions (cms)</td><td colSpan={3}>{l.length_cm ? `${l.length_cm} × ${l.width_cm ?? ""} × ${l.height_cm ?? ""}` : ""}</td></tr>
+              <tr><td className="lbl">Dimensions (cms)</td><td colSpan={3}>{l.length_cm ? `${l.length_cm} × ${l.width_cm ?? ""} × ${l.height_cm ?? ""} (${[l.length_cm, l.width_cm, l.height_cm].map((c) => (c == null ? "" : Math.round((c / 2.54) * 100) / 100)).join(" × ")} in)` : ""}</td></tr>
               <tr><td colSpan={4} style={{ fontSize: "8pt" }}>FOR CLINICAL TRIAL (IMP) / LABELED KITS SUPPLY ATTACH THE MEDICATION LIST / KIT LIST AND/OR PACKING SLIP TO CONFIRM TOTAL NUMBER OF KITS.</td></tr>
               <tr><td className="lbl">Kit range</td><td>{r.kit_range}</td><td className="lbl">Seq. range</td><td>{r.seq_range}</td></tr>
               <tr><td className="lbl">Remarks</td><td colSpan={3} style={{ height: 48 }}>

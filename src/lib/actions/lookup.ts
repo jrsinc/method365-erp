@@ -9,7 +9,8 @@ import { searchMaster, createMasterProduct } from "../product-master";
 import { lookupNdc, type LookupChoice, type LookupFields, type LookupResult } from "../product-register";
 import { verifySigner } from "../esign";
 import { audit } from "../audit";
-import { run } from "../db";
+import { get, run } from "../db";
+import { itemZone, suggestLocations } from "../inventory/stock";
 import { ZONES } from "../inventory/constants";
 import type { LineOption } from "@/app/(app)/receive/[id]/add-line";
 
@@ -84,4 +85,25 @@ export async function addMasterProduct(receiptId: string, fields: LookupFields, 
   const option = productOption(product.id, r);
   if (!option) return { ok: false, error: `${product.name} is in the Product Master but not in use (status ${product.status}).` };
   return { ok: true, option, existing, status: product.status };
+}
+
+/**
+ * Receiving: a product whose ERP item has no storage zone yet gets it right on the scan line (only when it has none:
+ * changing a zone stays on the Items page). Returns the quarantine bins that zone now offers.
+ */
+export async function setReceiveZone(receiptId: string, productId: string, zone: string):
+  Promise<{ ok: true; bins: LineOption["bins"]; ready: string | null } | { ok: false; error: string }> {
+  const user = await requirePerm("erp.receive");
+  const r = getReceipt(receiptId);
+  if (!r || r.status !== "Draft") return { ok: false, error: "This receipt is no longer a draft." };
+  if (!(ZONES as readonly string[]).includes(zone)) return { ok: false, error: "Choose how it must be stored." };
+  const p = get<{ name: string }>("SELECT name FROM products WHERE id = ?", productId);
+  if (!p) return { ok: false, error: "Product not found." };
+  if (itemZone(productId)) return { ok: false, error: "This item already has a storage zone. Change it on the Items page." };
+  run("INSERT INTO erp_items(product_id, zone, updated_by) VALUES (?,?,?) ON CONFLICT(product_id) DO UPDATE SET zone = COALESCE(erp_items.zone, excluded.zone), updated_by = excluded.updated_by",
+    productId, zone, user.id);
+  await audit(user, "erp.item.zone_set", "erp_items", productId, { product: p.name, zone, receipt: r.id });
+  const bins = suggestLocations(productId, "Quarantine", r.warehouse_id, r.id).map((b) => ({ id: b.id, label: `${b.warehouse_code} / ${b.code} · ${b.zone}` }));
+  const item = get<{ gtin: string | null }>("SELECT gtin FROM erp_items WHERE product_id = ?", productId);
+  return { ok: true, bins, ready: !item?.gtin ? "New item: the first scan sets its GTIN." : null };
 }

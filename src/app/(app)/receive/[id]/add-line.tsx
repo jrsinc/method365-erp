@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ScanInput } from "@/components/scanner";
 import { parseGs1, ndcMatches } from "@/lib/gs1";
 import { daysUntil } from "@/lib/dates";
-import { findReceiptProduct, lookupCode } from "@/lib/actions/lookup";
+import { findReceiptProduct, lookupCode, setReceiveZone } from "@/lib/actions/lookup";
+import { ZONES } from "@/lib/inventory/constants";
 import type { LookupChoice } from "@/lib/product-register";
 import { FindProduct, RegisterChoices } from "./find-product";
 
@@ -19,6 +20,13 @@ type Det = { manufacturer: string; country: string; weight_g: string; length_cm:
 const NO_DET: Det = { manufacturer: "", country: "", weight_g: "", length_cm: "", width_cm: "", height_cm: "" };
 /** Detail fields the master is missing for this product. */
 const missingDet = (l: LineOption | null) => (l ? (Object.keys(NO_DET) as (keyof Det)[]).filter((k) => l.master[k] == null || l.master[k] === "") : []);
+
+const IN = 2.54;
+const DIMS = ["length_cm", "width_cm", "height_cm"] as const;
+/** Dimensions are typed in inches; the Product Master keeps centimetres. */
+const toCm = (v: string | undefined) => (v && Number(v) > 0 ? String(Math.round(Number(v) * IN * 100) / 100) : v ?? "");
+const inch = (cm: number) => Math.round((cm / IN) * 100) / 100;
+const NEEDS_ZONE = "Set the storage zone on this item first (Items).";
 
 const field = "min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-base outline-none focus:border-accent focus:ring-2 focus:ring-accent/30";
 
@@ -52,8 +60,15 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
     extraRef.current = [...extraRef.current, ...opts.filter((o) => !extraRef.current.some((x) => x.id === o.id))];
     setExtra(extraRef.current);
   };
-  const lines = extra.length ? [...given, ...extra.filter((x) => !given.some((y) => y.id === x.id))] : given;
+  // A storage zone set on the line: new bins for that product.
+  const [zoned, setZoned] = useState<Record<string, { bins: LineOption["bins"]; ready: string | null }>>({});
+  const all = extra.length ? [...given, ...extra.filter((x) => !given.some((y) => y.id === x.id))] : given;
+  const lines = all.map((l) => (zoned[l.product_id] ? { ...l, ...zoned[l.product_id] } : l));
   const byId = (id: string) => lines.find((l) => l.id === id) ?? null;
+  const zoneSet = (productId: string, bins: LineOption["bins"], ready: string | null) => {
+    setZoned((z) => ({ ...z, [productId]: { bins, ready } }));
+    publish(ref.current.map((g) => (byId(g.lineId)?.product_id === productId && !g.bin ? { ...g, bin: bins[0]?.id ?? "" } : g)));
+  };
   // Scans arrive faster than React re-renders: work on a ref, then publish.
   const ref = useRef<Group[]>([]);
   // The list is kept in this tab while adding: if the server refuses it (err=…), it comes back to be fixed.
@@ -165,11 +180,12 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
   const totalPacks = groups.reduce((a, g) => a + (Number(g.qty) || 0), 0);
   const batch = groups.map((g) => ({
     po_item_id: g.lineId, link_code: g.linkCode, gtin: g.gtin, qty: g.qty, lot: g.lot, expiry: g.expiry, mfg_date: g.mfg, serials: g.serials.join(" "), location_id: g.bin, ...(g.det ?? {}),
+    ...(g.det ? Object.fromEntries(DIMS.map((k) => [k, toCm(g.det![k])])) : {}),
   }));
   const lineReady = (g: Group) => {
     const l = byId(g.lineId);
     if (!l || !(Number(g.qty) > 0) || !g.bin) return false;
-    if (l.lot_controlled && (!g.lot || !g.expiry || !g.mfg)) return false;
+    if (l.lot_controlled && (!g.lot || !g.expiry)) return false;
     return missingDet(l).every((k) => (k === "manufacturer" || k === "country" ? !!g.det?.[k]?.trim() : Number(g.det?.[k]) > 0));
   };
   const ready = groups.length > 0 && groups.every(lineReady);
@@ -213,14 +229,15 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
                   </div>
                   {g.warn && <p className="mb-2 text-sm font-medium text-danger">{g.warn}</p>}
                   {over && <p className="mb-2 text-sm font-medium text-danger">Only {l!.remaining} left on the PO line: extra packs are a discrepancy, tell QA.</p>}
-                  {l?.ready && <p className="mb-2 text-sm text-warn">{l.ready}</p>}
+                  {l?.ready === NEEDS_ZONE ? <ZonePicker receiptId={receiptId} productId={l.product_id} onSet={(bins, ready) => zoneSet(l.product_id, bins, ready)} />
+                    : l?.ready && <p className="mb-2 text-sm text-warn">{l.ready}</p>}
                   <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
                     <label className="block"><span className="text-xs font-semibold text-ink-2">Lot{l?.po_lot ? ` (PO: ${l.po_lot})` : ""}</span>
                       <input value={g.lot} onChange={(e) => update(g.key, { lot: e.target.value })} className={field} autoComplete="off" /></label>
                     <label className="block"><span className="text-xs font-semibold text-ink-2">Expiry</span>
                       <input type="date" value={g.expiry} onChange={(e) => update(g.key, { expiry: e.target.value })} className={field} /></label>
-                    <label className="block"><span className={`text-xs font-semibold ${!g.mfg ? "text-danger" : "text-ink-2"}`}>Mfg. date{!g.mfg ? " * (not in the barcode: type it from the pack)" : ""}</span>
-                      <input type="date" value={g.mfg} onChange={(e) => update(g.key, { mfg: e.target.value })} required={!!l?.lot_controlled} className={field} /></label>
+                    <label className="block"><span className="text-xs font-semibold text-ink-2">Mfg. date{!g.mfg ? " (if on the pack; empty = N/A)" : ""}</span>
+                      <input type="date" value={g.mfg} onChange={(e) => update(g.key, { mfg: e.target.value })} className={field} /></label>
                     <label className="block"><span className="text-xs font-semibold text-ink-2">Quantity</span>
                       <input type="number" min={1} step="any" inputMode="decimal" value={g.qty} onChange={(e) => update(g.key, { qty: e.target.value })} className={field} /></label>
                     <label className="block"><span className="text-xs font-semibold text-ink-2">Quarantine bin</span>
@@ -244,7 +261,7 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
             </button>
             <button type="button" onClick={() => { publish([]); setMsg(null); setNote(null); }} className="min-h-14 rounded-xl border border-line px-4 font-semibold hover:bg-surface-2">Clear list</button>
           </div>
-          {!ready && <p className="text-sm text-ink-3">Each line needs a product, lot, expiry, manufacturing date, quantity, bin and any product details marked *.</p>}
+          {!ready && <p className="text-sm text-ink-3">Each line needs a product, lot, expiry, quantity, bin and any product details marked *.</p>}
         </form>
       )}
 
@@ -262,13 +279,39 @@ export function AddLine({ receiptId, lines: given, action, initialCode, epcis = 
   );
 }
 
+/** No storage zone on the item yet: choose it here (it picks the quarantine bin). */
+function ZonePicker({ receiptId, productId, onSet }: { receiptId: string; productId: string; onSet: (bins: LineOption["bins"], ready: string | null) => void }) {
+  const [zone, setZone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    const r = await setReceiveZone(receiptId, productId, zone).catch(() => ({ ok: false as const, error: "Couldn't reach the server. Try again." }));
+    setBusy(false);
+    if (r.ok) onSet(r.bins, r.ready); else setErr(r.error);
+  };
+  return (
+    <div className="mb-2 rounded-lg bg-warn-soft p-2 text-sm">
+      <p className="mb-2 font-medium text-warn">No storage zone on this item yet. How must it be stored? (see the pack)</p>
+      <div className="flex flex-wrap gap-2">
+        <select value={zone} onChange={(e) => setZone(e.target.value)} className={`${field} flex-1`} aria-label="Storage zone">
+          <option value="">Choose the temperature…</option>
+          {ZONES.map((z) => <option key={z} value={z}>{z}</option>)}
+        </select>
+        <button type="button" disabled={!zone || busy} onClick={save} className="min-h-12 rounded-xl bg-accent px-4 font-semibold text-accent-ink disabled:opacity-50">{busy ? "Saving…" : "Set zone"}</button>
+      </div>
+      {err && <p className="mt-1 font-medium text-danger">{err}</p>}
+    </div>
+  );
+}
+
 /** The Goods Receipt Report details of one product: what the master has, and inputs for what it is missing. */
 function DetailFields({ l, det, onChange }: { l: LineOption; det: Det; onChange: (k: keyof Det, v: string) => void }) {
   const miss = missingDet(l);
   const m = l.master;
   const known = [m.manufacturer, m.country && `made in ${m.country}`, m.weight_g != null && `${m.weight_g} g`,
-    m.length_cm != null && m.width_cm != null && m.height_cm != null && `${m.length_cm} × ${m.width_cm} × ${m.height_cm} cm`].filter(Boolean);
-  const labels: Record<keyof Det, string> = { manufacturer: "Manufacturer", country: "Country of origin", weight_g: "Weight of one pack (g)", length_cm: "Length (cm)", width_cm: "Width (cm)", height_cm: "Height (cm)" };
+    m.length_cm != null && m.width_cm != null && m.height_cm != null && `${inch(m.length_cm)} × ${inch(m.width_cm)} × ${inch(m.height_cm)} in`].filter(Boolean);
+  const labels: Record<keyof Det, string> = { manufacturer: "Manufacturer", country: "Country of origin", weight_g: "Weight of one pack (g)", length_cm: "Length (in)", width_cm: "Width (in)", height_cm: "Height (in)" };
   return (
     <div className="mt-2 text-sm">
       {known.length > 0 && <p className="text-ink-2">From the product master: {known.join(" · ")}</p>}

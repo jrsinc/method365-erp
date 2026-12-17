@@ -436,7 +436,6 @@ async function prepareLine(user: { id: string; email: string; name: string }, r:
   if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) bad("Expiry must be a date.");
   if (item.lot_controlled && !expiry) bad("Enter or scan the expiry date.");
   if (mfg && !/^\d{4}-\d{2}-\d{2}$/.test(mfg)) bad("Manufacturing date must be a date.");
-  if (item.lot_controlled && !mfg) bad("Enter the manufacturing date (printed on the pack; the barcode didn't have it).");
   if (mfg && expiry && mfg >= expiry) bad("The manufacturing date must be before the expiry date.");
   // FRM/OPS/007 prints manufacturer, country of origin, weight and dimensions: whatever the master doesn't have yet is
   // asked once and saved there (only empty fields are filled).
